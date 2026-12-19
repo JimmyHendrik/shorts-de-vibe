@@ -2217,6 +2217,12 @@ directMessageForm.addEventListener('submit', event => {
     event.preventDefault();
     void enviarMensagemDireta();
 });
+directMessageInput.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        void enviarMensagemDireta();
+    }
+});
 document.querySelector('.close-legal').addEventListener('click', fecharModalLegal);
 legalModal.addEventListener('click', event => {
     if (event.target === legalModal) fecharModalLegal();
@@ -2237,16 +2243,43 @@ document.getElementById('profile-following').addEventListener('click', () => voi
 document.querySelector('.close-people').addEventListener('click', fecharPessoas);
 document.querySelector('.close-playlists').addEventListener('click', fecharPlaylists);
 playlistForm.addEventListener('submit', event => { event.preventDefault(); void criarPlaylist(); });
+function fecharTelaDoTopo() {
+    const telas = [
+        [authModal, () => fecharAutenticacao()],
+        [profileModal, fecharPerfil],
+        [directMessagesModal, fecharMensagensDiretas],
+        [legalModal, fecharModalLegal],
+        [notificationsModal, fecharNotificacoes],
+        [videoOptionsModal, fecharOpcoesVideo],
+        [profileImageViewer, fecharVisualizadorImagemPerfil],
+        [peopleModal, fecharPessoas],
+        [playlistsModal, fecharPlaylists],
+        [reportModal, fecharDenuncia],
+        [publishModal, fecharPublicacao],
+        [cropModal, fecharEditorImagem],
+        [interestsModal, fecharEscolhaInteresses],
+        // Comentários dentro do detalhe fecham junto com o detalhe.
+        [commentsModal, fecharComentarios, () => videoDetailOverlay.hidden],
+        [videoDetailOverlay, fecharDetalheDoVideo, () => !videoDetailOverlay.hidden],
+    ].filter(([elemento, , aberto]) => elemento
+        && (aberto ? aberto() : elemento.classList.contains('active')));
+    if (!telas.length) return false;
+    const zIndex = elemento => {
+        const valor = Number.parseInt(window.getComputedStyle(elemento).zIndex, 10);
+        return Number.isFinite(valor) ? valor : 0;
+    };
+    telas.sort((a, b) => zIndex(a[0]) - zIndex(b[0])
+        || (a[0].compareDocumentPosition(b[0]) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+    telas[telas.length - 1][1]();
+    return true;
+}
+
 document.addEventListener('keydown', event => {
     if (!publishProgress.hidden) {
         event.preventDefault();
         return;
     }
-    if (!videoDetailOverlay.hidden) {
-        if (event.key === 'Escape') {
-            fecharDetalheDoVideo();
-            return;
-        }
+    if (!videoDetailOverlay.hidden && event.key !== 'Escape') {
         if (event.key === 'ArrowUp' && !event.target.matches('input, textarea')) {
             videoDetailPrevious.click();
             return;
@@ -2265,16 +2298,7 @@ document.addEventListener('keydown', event => {
         fecharSeletorEmoji();
         return;
     }
-    if (authModal.classList.contains('active')) fecharAutenticacao();
-    else if (profileModal.classList.contains('active')) fecharPerfil();
-    else if (directMessagesModal.classList.contains('active')) fecharMensagensDiretas();
-    else if (legalModal.classList.contains('active')) fecharModalLegal();
-    else if (notificationsModal.classList.contains('active')) fecharNotificacoes();
-    else if (videoOptionsModal.classList.contains('active')) fecharOpcoesVideo();
-    else if (profileImageViewer.classList.contains('active')) fecharVisualizadorImagemPerfil();
-    else if (peopleModal.classList.contains('active')) fecharPessoas();
-    else if (playlistsModal.classList.contains('active')) fecharPlaylists();
-    else if (commentsModal.classList.contains('active')) fecharComentarios();
+    fecharTelaDoTopo();
 });
 
 sendComment.addEventListener('click', () => void adicionarComentario());
@@ -3237,7 +3261,7 @@ async function completeLegalSetup(setupToken = null) {
         includeAuth: !setupToken,
     });
     authToken = payload.token;
-    authenticatedUser = payload.user;
+    authenticatedUser = { ...payload.user, is_moderator: payload.is_moderator === true || payload.user?.is_moderator === true };
     sessionStorage.setItem('vibe_auth_token', authToken);
     legalSetupPending = false;
     googleSetupToken = null;
@@ -3313,6 +3337,23 @@ function directMessageRecipientUsername() {
     return String(profileUsername.textContent || '@usuário').replace(/^@/, '');
 }
 
+function mesclarMensagensDiretas(serverMessages, ...extras) {
+    const messageKey = message => message.id
+        ? `id:${message.id}`
+        : `${message.sender_id || ''}|${message.body || message.content || ''}|${message.created_at || ''}`;
+    const known = new Set(serverMessages.map(messageKey));
+    const merged = [...serverMessages];
+    extras.flat().forEach(message => {
+        const key = messageKey(message);
+        if (!known.has(key)) {
+            known.add(key);
+            merged.push(message);
+        }
+    });
+    return merged.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''))
+        || (Number(a.id) || 0) - (Number(b.id) || 0));
+}
+
 async function abrirMensagensDiretas() {
     if (!authenticatedUser) {
         solicitarAutenticacao('Entre para enviar mensagens.');
@@ -3338,15 +3379,11 @@ async function abrirMensagensDiretas() {
             : Array.isArray(responseData?.data)
                 ? responseData.data
                 : Array.isArray(responseData?.messages) ? responseData.messages : [];
-        const localMessages = getLocalDirectMessageThread(directMessageRecipientId);
-        const messageKey = message => message.id
-            ? `id:${message.id}`
-            : `${message.sender_id || ''}|${message.body || message.content || ''}|${message.created_at || ''}`;
-        const knownMessageKeys = new Set(serverMessages.map(messageKey));
-        directMessageThread = [
-            ...serverMessages,
-            ...localMessages.filter(message => !knownMessageKeys.has(messageKey(message))),
-        ];
+        directMessageThread = mesclarMensagensDiretas(
+            serverMessages,
+            getLocalDirectMessageThread(directMessageRecipientId),
+        );
+        void atualizarBadgeNotificacoes();
         directMessagesStatus.textContent = '';
         renderizarMensagensDiretas(directMessageThread);
         directMessagePollTimer = window.setInterval(async () => {
@@ -3354,7 +3391,13 @@ async function abrirMensagensDiretas() {
             try {
                 const latest = await apiRequest(`/messages?user_id=${encodeURIComponent(directMessageRecipientId)}`);
                 if (requestId !== directMessageRequestId) return;
-                directMessageThread = latest.data || [];
+                // Mescla em vez de substituir: mensagem recém-enviada ou só
+                // local não some se a resposta do polling vier atrasada.
+                directMessageThread = mesclarMensagensDiretas(
+                    Array.isArray(latest.data) ? latest.data : [],
+                    directMessageThread,
+                    getLocalDirectMessageThread(directMessageRecipientId),
+                );
                 renderizarMensagensDiretas(directMessageThread);
                 void atualizarBadgeNotificacoes();
             } catch (error) {
@@ -4091,9 +4134,11 @@ async function abrirNotificacoes(onlyMentions = false) {
                 await apiRequest('/notifications/read-all', { method: 'POST' });
             }
         }
-        atualizarBadgeNotificacoes(0);
+        // Recalcula em vez de zerar: o badge soma notificações e DMs,
+        // e abrir as notificações não pode apagar o contador de mensagens.
+        void atualizarBadgeNotificacoes();
     } catch (error) {
-        updateNotificationBadges(0);
+        void atualizarBadgeNotificacoes();
         showTextMessage(notificationsList, isOptionalIntegrationError(error)
             ? 'Notificações indisponíveis neste ambiente. Tente novamente mais tarde.'
             : error.message || 'Não foi possível carregar as notificações.');
@@ -4966,7 +5011,7 @@ async function enviarAutenticacao() {
         });
 
         authToken = payload.token;
-        authenticatedUser = payload.user;
+        authenticatedUser = { ...payload.user, is_moderator: payload.is_moderator === true || payload.user?.is_moderator === true };
         sessionStorage.setItem('vibe_auth_token', authToken);
         if (payload.legal_setup_required) {
             showLegalSetup();
@@ -5389,7 +5434,7 @@ async function executarOpcaoVideo(option) {
         const authorId = video.closest('.video-container')?.querySelector('.video-follow')?.dataset.userId;
         if (typeof registrarSinalVideo === 'function') registrarSinalVideo(video, option === 'user' ? -8 : -5);
         try {
-            if (authenticatedUser && !video.dataset.isDemo) {
+            if (authenticatedUser && video.dataset.isDemo !== 'true') {
                 await apiRequest(option === 'user' ? `/users/${authorId}/hide` : `/videos/${video.dataset.videoId}/hide`, { method: 'POST' });
             }
             if (option === 'user' && authorId) {

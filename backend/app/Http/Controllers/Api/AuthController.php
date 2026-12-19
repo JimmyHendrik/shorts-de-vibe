@@ -65,6 +65,7 @@ class AuthController extends Controller
         ]);
 
         $user->sendEmailVerificationNotification();
+        $user->setAttribute('is_moderator', $this->isModerator($user));
 
         return response()->json([
             'user' => $user,
@@ -107,6 +108,7 @@ class AuthController extends Controller
         // Revoga tokens antigos para reduzir o tempo de exposição de sessões
         // que possam ter sido copiadas do navegador.
         $user->tokens()->delete();
+        $user->setAttribute('is_moderator', $this->isModerator($user));
 
         return response()->json([
             'user' => $user,
@@ -152,6 +154,7 @@ class AuthController extends Controller
         }
         $user->save();
         $user->tokens()->delete();
+        $user->setAttribute('is_moderator', $this->isModerator($user));
 
         return response()->json([
             'user' => $user,
