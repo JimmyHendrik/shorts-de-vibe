@@ -702,13 +702,14 @@
                     </section>
                     <section class="danger-zone">
                         <h3>Zona de Perigo / Excluir Conta</h3>
-                        <p>A exclusão remove a conta e os arquivos de mídia de forma permanente.</p>
+                        <p>A exclusão remove a conta e os arquivos de mídia de forma permanente. Confirme com sua senha atual; contas Google também podem confirmar com um código enviado ao e-mail da conta.</p>
                         <label>Senha atual
                             <input id="delete-account-confirmation" type="password" autocomplete="current-password">
                         </label>
-                        <label id="delete-username-confirmation-wrap" hidden>Confirmar @usuário
-                            <input id="delete-username-confirmation" autocomplete="off">
+                        <label id="delete-code-confirmation-wrap" hidden>Código de confirmação enviado ao seu e-mail
+                            <input id="delete-code-confirmation" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}">
                         </label>
+                        <button class="auth-toggle" id="request-deletion-code" type="button" hidden>Enviar código para meu e-mail</button>
                         <button class="danger-button" id="delete-account" type="button">Excluir conta permanentemente</button>
                     </section>
                 </section>
@@ -830,7 +831,7 @@
     <script src="ui-helpers.js"></script>
     <script src="auth-form.js"></script>
     <script type="module" src="emoji-picker/init.js"></script>
-    <script src="script.js?v=20261218-2x"></script>
+    <script src="script.js?v=20261218"></script>
 </body>
 
 </html>
