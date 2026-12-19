@@ -35,6 +35,7 @@ let isUsingDemoFeed = false;
 let feedMode = 'discover';
 let activeVideoId = null;
 let activeVideoElement = null;
+const resetSpeedByVideo = new WeakMap();
 let detailVideoItems = [];
 let detailVideoIndex = 0;
 const viewedVideoIds = new Set();
@@ -346,6 +347,11 @@ function createVideoElement(data) {
     playIcon.setAttribute('aria-hidden', 'true');
     playIcon.appendChild(createIcon('ri-play-fill'));
 
+    const speedIndicator = document.createElement('div');
+    speedIndicator.className = 'speed-indicator';
+    speedIndicator.setAttribute('aria-hidden', 'true');
+    speedIndicator.textContent = '2x';
+
     const sidebar = document.createElement('div');
     sidebar.className = 'video-sidebar';
     const localSavedState = getLocalSavedVideoState(data.id);
@@ -361,7 +367,7 @@ function createVideoElement(data) {
         createSidebarAction('more', 'ri-more-2-fill', null, 'Mais opções do vídeo'),
     );
 
-    videoContainer.append(video, progressBar, progressTime, videoInfo, playIcon, sidebar);
+    videoContainer.append(video, progressBar, progressTime, videoInfo, playIcon, speedIndicator, sidebar);
     return videoContainer;
 }
 
@@ -2429,7 +2435,132 @@ function configurarVideo(video) {
     let clickTimeout = null;
     const doubleClickThreshold = 250;
 
+    // --- Gesto de velocidade: segurar a lateral acelera para 2x ---
+    // Segurar a lateral esquerda/direita por ~300ms acelera; soltar volta
+    // para 1x. Ainda segurando, arrastar para baixo trava o 2x; repetir o
+    // gesto destrava. Arrastar sem segurar antes continua rolando o feed:
+    // qualquer movimento relevante antes dos 300ms cancela o gesto.
+    const speedIndicator = videoContainer?.querySelector('.speed-indicator');
+    const HOLD_MS = 300;
+    const LOCK_DRAG_PX = 60;
+    const MOVE_CANCEL_PX = 12;
+    let speedLocked = false;
+    let holdActive = false;
+    let unlockedThisPress = false;
+    let lockToggledThisPress = false;
+    let holdTimer = null;
+    let activePointerId = null;
+    let pressStartX = 0;
+    let pressStartY = 0;
+    let suppressClickUntil = 0;
+
+    const applySpeed = () => {
+        const accelerated = speedLocked || (holdActive && !unlockedThisPress);
+        video.playbackRate = accelerated ? 2 : 1;
+        if (speedIndicator) {
+            speedIndicator.classList.toggle('active', accelerated);
+            speedIndicator.classList.toggle('is-locked', speedLocked);
+            speedIndicator.textContent = speedLocked ? '2x travado' : '2x';
+        }
+    };
+
+    const resetSpeed = () => {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+        activePointerId = null;
+        holdActive = false;
+        speedLocked = false;
+        unlockedThisPress = false;
+        lockToggledThisPress = false;
+        applySpeed();
+    };
+    resetSpeedByVideo.set(video, resetSpeed);
+
+    const endPress = event => {
+        if (activePointerId === null || event.pointerId !== activePointerId) return;
+        clearTimeout(holdTimer);
+        holdTimer = null;
+        if (holdActive) {
+            // Soltar depois de acelerar não pode pausar nem curtir: o clique
+            // que o navegador dispara em seguida é ignorado.
+            suppressClickUntil = Date.now() + 700;
+            clearTimeout(clickTimeout);
+            clickTimeout = null;
+        }
+        holdActive = false;
+        activePointerId = null;
+        unlockedThisPress = false;
+        lockToggledThisPress = false;
+        applySpeed();
+    };
+
+    video.addEventListener('pointerdown', event => {
+        if (!event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
+        const rect = video.getBoundingClientRect();
+        if (!rect.width) return;
+        const ratio = (event.clientX - rect.left) / rect.width;
+        // Só as laterais (30% de cada lado); o centro continua só no clique.
+        // Botões e barra de progresso são irmãos do vídeo, então pressionar
+        // sobre eles nunca chega aqui.
+        if (ratio > 0.3 && ratio < 0.7) return;
+        activePointerId = event.pointerId;
+        pressStartX = event.clientX;
+        pressStartY = event.clientY;
+        lockToggledThisPress = false;
+        unlockedThisPress = false;
+        clearTimeout(holdTimer);
+        holdTimer = setTimeout(() => {
+            holdTimer = null;
+            if (activePointerId !== event.pointerId) return;
+            holdActive = true;
+            try { video.setPointerCapture(event.pointerId); } catch { /* toque já captura */ }
+            applySpeed();
+        }, HOLD_MS);
+    });
+
+    video.addEventListener('pointermove', event => {
+        if (activePointerId === null || event.pointerId !== activePointerId) return;
+        const deltaX = event.clientX - pressStartX;
+        const deltaY = event.clientY - pressStartY;
+        if (!holdActive) {
+            // Começou a arrastar antes de segurar: é rolagem do feed.
+            if (Math.hypot(deltaX, deltaY) > MOVE_CANCEL_PX) {
+                clearTimeout(holdTimer);
+                holdTimer = null;
+                activePointerId = null;
+            }
+            return;
+        }
+        if (!lockToggledThisPress && deltaY >= LOCK_DRAG_PX) {
+            lockToggledThisPress = true;
+            if (speedLocked) {
+                speedLocked = false;
+                unlockedThisPress = true;
+            } else {
+                speedLocked = true;
+            }
+            applySpeed();
+        }
+    });
+
+    // Depois que o 2x ativou, o arrasto para baixo é do gesto, não do feed.
+    video.addEventListener('touchmove', event => {
+        if (holdActive) event.preventDefault();
+    }, { passive: false });
+
+    video.addEventListener('pointerup', endPress);
+    video.addEventListener('pointercancel', endPress);
+    video.addEventListener('contextmenu', event => {
+        if (activePointerId !== null || holdActive) event.preventDefault();
+    });
+
     video.addEventListener('click', event => {
+        if (Date.now() < suppressClickUntil) {
+            event.preventDefault();
+            clearTimeout(clickTimeout);
+            clickTimeout = null;
+            return;
+        }
         // Inicia dentro do gesto do usuário, sem adiar a autorização de áudio.
         if (!audioUnlocked || (video === videos[0] && !manuallyStartedVideos.has(video))) {
             alternarReproducao(video);
@@ -2511,6 +2642,7 @@ function configurarVideo(video) {
 
     video.addEventListener('dblclick', event => {
         event.preventDefault();
+        if (holdActive || Date.now() < suppressClickUntil) return;
         clearTimeout(clickTimeout);
         clickTimeout = null;
         const likeButton = video.parentElement.querySelector('.sidebar-icon.like');
@@ -2626,6 +2758,7 @@ function playVideo(video) {
 
 function pauseVideo(video) {
     if (!video) return;
+    resetSpeedByVideo.get(video)?.();
     playbackAttempts.delete(video);
     const playIcon = getPlayIcon(video);
     video.pause();
@@ -2691,6 +2824,7 @@ const videoObserver = new IntersectionObserver(entries => {
             }
             activeVideoIndex = videoIndex;
             activeVideoElement = video;
+            resetSpeedByVideo.get(video)?.();
             video.preload = 'auto';
             const nextVideo = videos[videoIndex + 1];
             if (nextVideo && nextVideo.preload === 'metadata') nextVideo.preload = 'auto';
