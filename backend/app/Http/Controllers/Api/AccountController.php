@@ -5,10 +5,12 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Report;
 use App\Models\User;
+use App\Notifications\AccountDeletionCode;
 use App\Services\CloudinaryImageUploader;
 use App\Services\CloudinaryVideoUploader;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rule;
@@ -17,6 +19,10 @@ use Throwable;
 
 class AccountController extends Controller
 {
+    private const DELETION_CODE_TTL_MINUTES = 15;
+
+    private const DELETION_CODE_MAX_ATTEMPTS = 5;
+
     public function export(Request $request): StreamedResponse
     {
         $user = $request->user()->load([
@@ -94,6 +100,30 @@ class AccountController extends Controller
         ]);
     }
 
+    /**
+     * Envia um código de confirmação por e-mail para contas Google, que
+     * podem não ter uma senha conhecida. O código é de uso único, expira
+     * em poucos minutos e fica guardado apenas como hash.
+     */
+    public function requestDeletionCode(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless($user->google_id, 422, 'Contas com senha confirmam a exclusão informando a senha atual.');
+
+        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        Cache::put($this->deletionCodeCacheKey($user), [
+            'hash' => $this->hashDeletionCode($code),
+            'attempts' => 0,
+            'expires_at' => now()->addMinutes(self::DELETION_CODE_TTL_MINUTES)->timestamp,
+        ], now()->addMinutes(self::DELETION_CODE_TTL_MINUTES));
+
+        $user->notify(new AccountDeletionCode($code, self::DELETION_CODE_TTL_MINUTES));
+
+        return response()->json([
+            'message' => 'Enviamos um código de confirmação para o e-mail da sua conta.',
+        ]);
+    }
+
     public function destroy(
         Request $request,
         CloudinaryImageUploader $imageUploader,
@@ -102,11 +132,19 @@ class AccountController extends Controller
         $user = $request->user();
         $data = $request->validate([
             'password' => ['nullable', 'string'],
-            'username_confirmation' => ['nullable', 'string'],
+            'deletion_code' => ['nullable', 'string', 'digits:6'],
         ]);
         $passwordConfirmed = filled($data['password'] ?? null) && Hash::check($data['password'], $user->password);
-        $usernameConfirmed = ($data['username_confirmation'] ?? null) === $user->username;
-        abort_unless($passwordConfirmed || ($user->google_id && $usernameConfirmed), 422, 'Confirme sua senha ou digite seu @usuário para excluir a conta.');
+        $codeConfirmed = $user->google_id
+            && filled($data['deletion_code'] ?? null)
+            && $this->deletionCodeMatches($user, $data['deletion_code']);
+        abort_unless(
+            $passwordConfirmed || $codeConfirmed,
+            422,
+            $user->google_id
+                ? 'Confirme sua senha ou informe o código de confirmação enviado ao seu e-mail para excluir a conta.'
+                : 'Confirme sua senha para excluir a conta.',
+        );
 
         try {
             foreach ($user->videos()->get() as $video) {
@@ -133,6 +171,7 @@ class AccountController extends Controller
             DB::table('sessions')->where('user_id', $user->id)->delete();
             DB::table('password_reset_tokens')->where('email', $user->email)->delete();
             Report::where('target_type', 'user')->where('target_id', $user->id)->delete();
+            Cache::forget($this->deletionCodeCacheKey($user));
             $user->tokens()->delete();
             $user->delete();
         });
@@ -210,6 +249,43 @@ class AccountController extends Controller
         });
 
         return response()->json(['message' => $data['accept'] ? 'Solicitação aceita.' : 'Solicitação recusada.']);
+    }
+
+    private function deletionCodeCacheKey(User $user): string
+    {
+        return 'account-deletion-code:'.$user->id;
+    }
+
+    private function hashDeletionCode(string $code): string
+    {
+        return hash_hmac('sha256', $code, (string) config('app.key'));
+    }
+
+    private function deletionCodeMatches(User $user, string $code): bool
+    {
+        $cacheKey = $this->deletionCodeCacheKey($user);
+        $stored = Cache::get($cacheKey);
+        if (! is_array($stored) || ! isset($stored['hash'], $stored['attempts'], $stored['expires_at'])) {
+            return false;
+        }
+        if ((int) $stored['attempts'] >= self::DELETION_CODE_MAX_ATTEMPTS) {
+            Cache::forget($cacheKey);
+
+            return false;
+        }
+        if (hash_equals((string) $stored['hash'], $this->hashDeletionCode($code))) {
+            return true;
+        }
+
+        $stored['attempts'] = (int) $stored['attempts'] + 1;
+        $secondsLeft = (int) $stored['expires_at'] - now()->timestamp;
+        if ($stored['attempts'] >= self::DELETION_CODE_MAX_ATTEMPTS || $secondsLeft <= 0) {
+            Cache::forget($cacheKey);
+        } else {
+            Cache::put($cacheKey, $stored, now()->addSeconds($secondsLeft));
+        }
+
+        return false;
     }
 
     private function cloudinaryPublicId(?string $url, string $ownerPrefix): ?string
