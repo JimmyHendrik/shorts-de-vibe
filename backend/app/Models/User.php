@@ -15,7 +15,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Laravel\Sanctum\HasApiTokens;
 use Illuminate\Database\Eloquent\Relations\HasMany as EloquentHasMany;
 
-#[Fillable(['name', 'username', 'email', 'google_id', 'password', 'bio', 'avatar_url', 'cover_url', 'is_private', 'show_liked_videos', 'allow_following', 'allow_comments', 'interests', 'onboarding_completed'])]
+#[Fillable(['name', 'username', 'email', 'google_id', 'password', 'bio', 'avatar_url', 'cover_url', 'is_private', 'show_liked_videos', 'allow_following', 'allow_comments', 'interests', 'onboarding_completed', 'birth_date', 'terms_accepted_at', 'terms_version', 'accepted_ip', 'is_admin', 'allow_downloads', 'comment_policy', 'hidden_words', 'suspended_at'])]
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable implements MustVerifyEmail
 {
@@ -38,6 +38,12 @@ class User extends Authenticatable implements MustVerifyEmail
             'allow_comments' => 'boolean',
             'interests' => 'array',
             'onboarding_completed' => 'boolean',
+            'birth_date' => 'date',
+            'terms_accepted_at' => 'datetime',
+            'is_admin' => 'boolean',
+            'allow_downloads' => 'boolean',
+            'hidden_words' => 'array',
+            'suspended_at' => 'datetime',
         ];
     }
 
@@ -86,5 +92,15 @@ class User extends Authenticatable implements MustVerifyEmail
     public function notifications(): EloquentHasMany
     {
         return $this->hasMany(Notification::class);
+    }
+
+    public function blockedUsers(): BelongsToMany
+    {
+        return $this->belongsToMany(self::class, 'user_blocks', 'blocker_id', 'blocked_id')->withTimestamps();
+    }
+
+    public function blockedByUsers(): BelongsToMany
+    {
+        return $this->belongsToMany(self::class, 'user_blocks', 'blocked_id', 'blocker_id')->withTimestamps();
     }
 }

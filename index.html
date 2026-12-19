@@ -316,6 +316,7 @@
                         <!-- Rodapé de Ações -->
                         <div class="publish-footer-actions">
                             <button id="publish-back" class="publish-btn-cancel" type="button">Voltar</button>
+                            <button id="publish-save-draft" class="publish-btn-cancel" type="button">Salvar rascunho</button>
                             <button id="publish-submit" class="publish-btn-primary" type="button">Publicar
                                 agora</button>
                         </div>
@@ -386,6 +387,15 @@
 
         </div>
 
+        <section class="video-detail-overlay" id="video-detail-overlay" aria-label="Detalhes do vídeo" aria-modal="true" role="dialog" hidden>
+            <div class="video-detail-content" id="video-detail-content"></div>
+            <button class="video-detail-close" id="video-detail-close" type="button" aria-label="Fechar vídeo"><i class="ri-close-line" aria-hidden="true"></i></button>
+            <nav class="video-detail-navigation" aria-label="Navegar pelos vídeos">
+                <button id="video-detail-previous" type="button" aria-label="Vídeo anterior"><i class="ri-arrow-up-s-line" aria-hidden="true"></i></button>
+                <button id="video-detail-next" type="button" aria-label="Próximo vídeo"><i class="ri-arrow-down-s-line" aria-hidden="true"></i></button>
+            </nav>
+        </section>
+
         <div class="video-options-modal" id="video-options-modal" aria-hidden="true">
             <section class="video-options-content" role="dialog" aria-modal="true"
                 aria-labelledby="video-options-title">
@@ -455,6 +465,21 @@
                         </span>
                     </label>
 
+                    <label class="auth-field auth-register-only auth-legal-step" for="auth-birth-date">
+                        Data de nascimento
+                        <input id="auth-birth-date" name="birth_date" type="date" autocomplete="bday">
+                    </label>
+
+                    <div class="auth-consent auth-register-only auth-legal-step">
+                        <input id="auth-terms-accepted" name="terms_accepted" type="checkbox">
+                        <label for="auth-terms-accepted">Li e concordo com os
+                            <button class="auth-legal-link" type="button" data-legal-document="terms">Termos de Uso</button>,
+                            <button class="auth-legal-link" type="button" data-legal-document="privacy">Política de Privacidade (LGPD)</button>
+                            e
+                            <button class="auth-legal-link" type="button" data-legal-document="authorization">Autorização de Uso de Imagem, Voz e Conteúdo</button>.
+                        </label>
+                    </div>
+
                     <p class="auth-error" id="auth-error" role="alert" hidden></p>
                     <button class="auth-submit" id="auth-submit" type="submit">Entrar</button>
                     <div class="auth-divider"><span>ou</span></div>
@@ -473,12 +498,6 @@
                     </button>
                     <button class="auth-toggle auth-forgot" id="auth-forgot" type="button">Esqueci minha senha</button>
                     <button class="auth-toggle" id="auth-toggle" type="button">Criar uma conta</button>
-                    <p class="auth-legal-links">
-                        Ao continuar, você aceita nossos
-                        <button class="auth-legal-link" type="button" data-legal-document="terms">Termos de Uso</button>
-                        e
-                        <button class="auth-legal-link" type="button" data-legal-document="privacy">Política de Privacidade</button>.
-                    </p>
                 </form>
             </section>
         </div>
@@ -490,6 +509,36 @@
                     <button class="close-legal" type="button" aria-label="Fechar"><i class="ri-close-line"></i></button>
                 </div>
                 <div id="legal-content" class="legal-content"></div>
+            </section>
+        </div>
+
+        <aside class="cookie-consent" id="cookie-consent" role="region" aria-label="Preferências de armazenamento" hidden>
+            <p>Usamos cookies essenciais e armazenamento local para manter sua sessão, tema e preferências. Não usamos isso para publicidade comportamental.</p>
+            <button type="button" id="cookie-consent-accept">Entendi</button>
+        </aside>
+
+        <div class="simple-modal" id="report-modal" aria-hidden="true">
+            <section class="simple-modal-content report-content" role="dialog" aria-modal="true" aria-labelledby="report-title">
+                <div class="profile-header">
+                    <h2 id="report-title">Denunciar conteúdo</h2>
+                    <button class="close-report" type="button" aria-label="Fechar denúncia">×</button>
+                </div>
+                <form id="report-form">
+                    <label for="report-reason">Motivo</label>
+                    <select id="report-reason" required>
+                        <option value="spam">Spam ou fraude</option>
+                        <option value="nudity">Nudez ou conteúdo sexual</option>
+                        <option value="hate">Discurso de ódio ou assédio</option>
+                        <option value="violence">Violência</option>
+                        <option value="copyright">Direitos autorais</option>
+                        <option value="minor">Menor de 14 anos</option>
+                        <option value="other">Outro</option>
+                    </select>
+                    <label for="report-details">Detalhes (opcional)</label>
+                    <textarea id="report-details" maxlength="2000" rows="3"></textarea>
+                    <p class="auth-error" id="report-error" role="alert" hidden></p>
+                    <button class="auth-submit" type="submit">Enviar denúncia</button>
+                </form>
             </section>
         </div>
 
@@ -515,6 +564,8 @@
                             class="ri-close-line"></i></button>
                 </div>
                 <div class="notification-tabs">
+                    <button class="notification-tab active" id="inbox-tab-notifications" type="button">Notificações</button>
+                    <button class="notification-tab" id="inbox-tab-messages" type="button">Mensagens</button>
                     <button class="notification-tab active" id="notifications-tab-all" type="button">Todas</button>
                     <button class="notification-tab" id="notifications-tab-mentions" type="button">Menções</button>
                     <button class="notification-tab" id="notifications-tab-history" type="button">Histórico</button>
@@ -524,6 +575,7 @@
                 <div class="notifications-list" id="notifications-list">
                     <p class="notifications-empty">Suas notificações aparecerão aqui.</p>
                 </div>
+                <div class="notifications-list" id="inbox-messages-list" hidden></div>
             </section>
         </div>
 
@@ -557,6 +609,7 @@
                         </div>
                         <div class="profile-settings-menu" id="profile-settings-menu" hidden>
                             <button id="profile-edit" type="button"><i class="ri-edit-line"></i>Editar perfil</button>
+                            <button id="profile-account-settings" type="button">Dados, privacidade e conta</button>
                             <button id="profile-hidden-users" type="button"><i class="ri-user-forbid-line"></i>Usuários
                                 ocultados</button>
                             <button id="profile-logout" type="button"><i class="ri-logout-box-r-line"></i>Sair da
@@ -579,6 +632,8 @@
                     <button class="auth-toggle" id="profileMessageBtn" type="button" hidden>Mensagem</button>
                     <button class="auth-toggle" id="profile-share" type="button">Compartilhar</button>
                     <button class="auth-toggle" id="profile-playlists" type="button">Playlists</button>
+                    <button class="auth-toggle" id="profile-report" type="button" hidden>Denunciar</button>
+                    <button class="auth-toggle" id="profile-block" type="button" hidden>Bloquear</button>
                 </div>
                 <section class="profile-analytics" id="profile-analytics" aria-labelledby="profile-analytics-title">
                     <h3 class="profile-analytics-desktop-title" id="profile-analytics-title">Estatísticas</h3>
@@ -613,8 +668,50 @@
                             type="checkbox" checked> Permitir novos seguidores</label>
                     <label class="profile-check"><input id="profile-edit-comments" name="allow_comments" type="checkbox"
                             checked> Permitir comentários</label>
+                    <label for="profile-comment-policy">Quem pode comentar
+                        <select id="profile-comment-policy" name="comment_policy">
+                            <option value="everyone">Todos</option>
+                            <option value="followers">Apenas seguidores</option>
+                            <option value="none">Ninguém</option>
+                        </select>
+                    </label>
+                    <label class="profile-check"><input id="profile-allow-downloads" type="checkbox" checked>
+                        Permitir download dos vídeos</label>
+                    <label for="profile-hidden-words">Palavras ocultas (separadas por vírgula)
+                        <textarea id="profile-hidden-words" maxlength="2000"></textarea>
+                    </label>
                     <button class="auth-submit" type="submit">Salvar alterações</button>
                 </form>
+                <section class="account-settings" id="account-settings" hidden>
+                    <h3>Dados e segurança</h3>
+                    <button class="auth-toggle" id="export-account-data" type="button">Exportar meus dados (JSON)</button>
+                    <form id="credentials-form" class="profile-form">
+                        <label>Senha atual<input id="account-current-password" type="password" autocomplete="current-password"></label>
+                        <label>Novo e-mail (opcional)<input id="account-new-email" type="email" autocomplete="email"></label>
+                        <label>Nova senha (opcional)<input id="account-new-password" type="password" minlength="8" autocomplete="new-password"></label>
+                        <label>Confirmar nova senha<input id="account-new-password-confirmation" type="password" minlength="8" autocomplete="new-password"></label>
+                        <button class="auth-submit" type="submit">Atualizar acesso</button>
+                    </form>
+                    <section class="profile-legal-links" id="profile-legal-settings">
+                        <h3>Documentos legais</h3>
+                        <button class="auth-legal-link" type="button" data-legal-document="terms">Termos de Uso e Diretrizes da Comunidade</button>
+                        <button class="auth-legal-link" type="button" data-legal-document="privacy">Política de Privacidade (LGPD)</button>
+                        <button class="auth-legal-link" type="button" data-legal-document="authorization">Autorização de Uso de Imagem, Voz e Conteúdo</button>
+                        <button class="auth-toggle" id="manage-blocked-users" type="button">Gerenciar usuários bloqueados</button>
+                        <button class="auth-toggle" id="manage-follow-requests" type="button">Solicitações para seguir</button>
+                    </section>
+                    <section class="danger-zone">
+                        <h3>Zona de Perigo / Excluir Conta</h3>
+                        <p>A exclusão remove a conta e os arquivos de mídia de forma permanente.</p>
+                        <label>Senha atual
+                            <input id="delete-account-confirmation" type="password" autocomplete="current-password">
+                        </label>
+                        <label id="delete-username-confirmation-wrap" hidden>Confirmar @usuário
+                            <input id="delete-username-confirmation" autocomplete="off">
+                        </label>
+                        <button class="danger-button" id="delete-account" type="button">Excluir conta permanentemente</button>
+                    </section>
+                </section>
                 <input id="profile-image-input" type="file" accept="image/jpeg,image/png,image/webp" hidden>
                 <div class="profile-tabs" role="tablist" aria-label="Conteúdo do perfil">
                     <button class="profile-tab active" type="button" data-profile-tab="videos" role="tab"
@@ -623,6 +720,8 @@
                         aria-selected="false">Curtidos</button>
                     <button class="profile-tab" id="profileTabSaved" type="button" data-profile-tab="favorites" role="tab"
                         aria-selected="false">Salvos</button>
+                    <button class="profile-tab" id="profileTabDrafts" type="button" data-profile-tab="drafts" role="tab"
+                        aria-selected="false" hidden>Rascunhos</button>
                 </div>
                 <h3 class="profile-videos-title">Meus vídeos</h3>
                 <div class="profile-videos" id="profile-videos"></div>

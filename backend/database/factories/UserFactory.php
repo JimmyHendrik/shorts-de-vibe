@@ -31,6 +31,10 @@ class UserFactory extends Factory
             'email_verified_at' => now(),
             'password' => static::$password ??= Hash::make('password'),
             'remember_token' => Str::random(10),
+            'birth_date' => now()->subYears(20)->toDateString(),
+            'terms_accepted_at' => now(),
+            'terms_version' => '1.0',
+            'accepted_ip' => '127.0.0.1',
         ];
     }
 

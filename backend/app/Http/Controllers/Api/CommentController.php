@@ -20,10 +20,23 @@ class CommentController extends Controller
     public function index(Request $request, Video $video): AnonymousResourceCollection
     {
         $this->ensureVideoVisibleTo($request, $video);
+        $policy = $video->user->comment_policy ?? ($video->user->allow_comments ? 'everyone' : 'none');
+        abort_unless($video->allow_comments && $policy !== 'none', 403, 'Comentários estão desativados para este vídeo.');
 
         $perPage = min(max($request->integer('per_page', 20), 1), 50);
         $comments = $video->comments()
             ->whereNull('parent_id')
+            ->when($request->user('sanctum'), function ($comments, $viewer): void {
+                $comments->whereDoesntHave('user', fn ($query) => $query->whereIn('id', function ($blocked) use ($viewer): void {
+                    $blocked->select('blocked_id')->from('user_blocks')->where('blocker_id', $viewer->id)
+                        ->union(DB::table('user_blocks')->select('blocker_id')->where('blocked_id', $viewer->id));
+                }));
+            })
+            ->when($video->user->hidden_words, function ($query) use ($video): void {
+                foreach ($video->user->hidden_words as $word) {
+                    $query->where('body', 'not like', '%'.$word.'%');
+                }
+            })
             ->with('user')
             ->withCount('replies')
             ->orderByDesc('pinned_at')
@@ -39,14 +52,36 @@ class CommentController extends Controller
         $this->ensureVideoVisibleTo($request, $comment->video);
 
         return CommentResource::collection(
-            $comment->replies()->with('user')->latest()->limit(50)->get(),
+            $comment->replies()
+                ->when($comment->video->user->hidden_words, function ($query) use ($comment): void {
+                    foreach ($comment->video->user->hidden_words as $word) {
+                        $query->where('body', 'not like', '%'.$word.'%');
+                    }
+                })
+                ->whereDoesntHave('user', function ($query) use ($request): void {
+                    $viewerId = $request->user('sanctum')?->id;
+                    if ($viewerId) {
+                        $query->whereIn('id', function ($blocked) use ($viewerId): void {
+                            $blocked->select('blocked_id')->from('user_blocks')->where('blocker_id', $viewerId)
+                                ->union(DB::table('user_blocks')->select('blocker_id')->where('blocked_id', $viewerId));
+                        });
+                    } else {
+                        $query->whereRaw('1 = 0');
+                    }
+                })
+                ->with('user')->latest()->limit(50)->get(),
         );
     }
 
     public function store(Request $request, Video $video): JsonResponse
     {
         $this->ensureVideoVisibleTo($request, $video);
-        abort_unless($video->allow_comments, 403, 'Comentários estão desativados para este vídeo.');
+        $creator = $video->user;
+        $policy = $creator->comment_policy ?? ($creator->allow_comments ? 'everyone' : 'none');
+        abort_unless($video->allow_comments && $policy !== 'none', 403, 'Comentários estão desativados para este vídeo.');
+        if ($policy === 'followers') {
+            abort_unless($request->user()->following()->whereKey($creator->id)->exists(), 403, 'Somente seguidores podem comentar neste perfil.');
+        }
 
         $data = $request->validate([
             'body' => ['required', 'string', 'max:1000'],
@@ -54,7 +89,6 @@ class CommentController extends Controller
         ]);
 
         $data['body'] = $this->validateCommentBody($data['body']);
-
         if (isset($data['parent_id'])) {
             abort_unless(
                 $video->comments()->whereKey($data['parent_id'])->exists(),

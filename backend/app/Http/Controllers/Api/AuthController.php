@@ -8,15 +8,17 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Password;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Laravel\Socialite\Facades\Socialite;
+use Carbon\Carbon;
 
 class AuthController extends Controller
 {
     private function isModerator(User $user): bool
     {
-        return collect(config('services.vibe.moderator_emails', []))
+        return $user->is_admin || collect(config('services.vibe.moderator_emails', []))
             ->contains(strtolower($user->email));
     }
 
@@ -27,6 +29,8 @@ class AuthController extends Controller
             'username' => ['required', 'string', 'min:3', 'max:30', 'alpha_dash', Rule::unique('users', 'username')],
             'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
+            'birth_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'terms_accepted' => ['required', 'accepted'],
         ], [
             'name.required' => 'O nome é obrigatório.',
             'name.max' => 'O nome não pode ter mais de :max caracteres.',
@@ -42,13 +46,22 @@ class AuthController extends Controller
             'password.required' => 'A senha é obrigatória.',
             'password.min' => 'A senha deve ter pelo menos :min caracteres.',
             'password.confirmed' => 'A confirmação da senha não confere.',
+            'birth_date.required' => 'A data de nascimento é obrigatória.',
+            'birth_date.date_format' => 'Informe uma data de nascimento válida.',
+            'terms_accepted.accepted' => 'É necessário aceitar os documentos legais para criar a conta.',
         ]);
+
+        $this->ensureMinimumAge($data['birth_date']);
 
         $user = User::create([
             'name' => $data['name'],
             'username' => $data['username'],
             'email' => $data['email'],
             'password' => Hash::make($data['password']),
+            'birth_date' => $data['birth_date'],
+            'terms_accepted_at' => now(),
+            'terms_version' => '1.0',
+            'accepted_ip' => $request->ip(),
         ]);
 
         $user->sendEmailVerificationNotification();
@@ -79,6 +92,10 @@ class AuthController extends Controller
                 'message' => 'E-mail ou senha inválidos.',
             ], 422);
         }
+        abort_if($user->suspended_at, 403, 'Esta conta está suspensa.');
+        if ($user->birth_date && ! $this->hasMinimumAge($user->birth_date)) {
+            return response()->json(['message' => 'O uso do Vibe é permitido apenas para maiores de 14 anos.'], 403);
+        }
 
         if (! $user->hasVerifiedEmail()) {
             return response()->json([
@@ -94,8 +111,51 @@ class AuthController extends Controller
         return response()->json([
             'user' => $user,
             'token' => $user->createToken('vibe-web')->plainTextToken,
+            'legal_setup_required' => ! $user->birth_date || ! $user->terms_accepted_at,
             'email_verified' => $user->hasVerifiedEmail(),
             'email_verification_required' => ! $user->hasVerifiedEmail(),
+            'is_moderator' => $this->isModerator($user),
+        ]);
+    }
+
+    public function completeLegalSetup(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'birth_date' => ['required', 'date_format:Y-m-d', 'before_or_equal:today'],
+            'terms_accepted' => ['required', 'accepted'],
+            'setup_token' => ['nullable', 'string'],
+        ], [
+            'birth_date.required' => 'A data de nascimento é obrigatória.',
+            'terms_accepted.accepted' => 'É necessário aceitar os documentos legais para continuar.',
+        ]);
+        $this->ensureMinimumAge($data['birth_date']);
+
+        $user = $request->user('sanctum');
+        if ($request->filled('setup_token')) {
+            $cacheKey = 'google-legal-setup:'.hash('sha256', $data['setup_token']);
+            $userId = Cache::pull($cacheKey);
+            abort_unless($userId, 422, 'Esta etapa de cadastro expirou. Inicie o login com Google novamente.');
+            $user = User::findOrFail($userId);
+        }
+        abort_unless($user, 401);
+        abort_if($user->suspended_at, 403, 'Esta conta está suspensa.');
+
+        if (! $user->birth_date) {
+            $user->birth_date = $data['birth_date'];
+        } elseif (! $this->hasMinimumAge($user->birth_date)) {
+            abort(403, 'O uso do Vibe é permitido apenas para maiores de 14 anos.');
+        }
+        if (! $user->terms_accepted_at) {
+            $user->terms_accepted_at = now();
+            $user->terms_version = '1.0';
+            $user->accepted_ip = $request->ip();
+        }
+        $user->save();
+        $user->tokens()->delete();
+
+        return response()->json([
+            'user' => $user,
+            'token' => $user->createToken('vibe-web')->plainTextToken,
             'is_moderator' => $this->isModerator($user),
         ]);
     }
@@ -179,6 +239,7 @@ class AuthController extends Controller
     public function me(Request $request): User
     {
         $user = $request->user();
+        abort_if($user->suspended_at, 403, 'Esta conta está suspensa.');
         $user->setAttribute('is_moderator', $this->isModerator($user));
 
         return $user;
@@ -247,10 +308,32 @@ class AuthController extends Controller
             $user->markEmailAsVerified();
         }
 
+        $frontend = rtrim((string) config('services.vibe.frontend_url', 'http://localhost:5500'), '/');
+        if ($user->suspended_at) {
+            return redirect()->away($frontend . '/?auth_error=' . urlencode('Esta conta está suspensa.'));
+        }
+        if ($user->birth_date && ! $this->hasMinimumAge($user->birth_date)) {
+            return redirect()->away($frontend . '/?auth_error=' . urlencode('O uso do Vibe é permitido apenas para maiores de 14 anos.'));
+        }
+        if (! $user->birth_date || ! $user->terms_accepted_at) {
+            $setupToken = Str::random(64);
+            Cache::put('google-legal-setup:'.hash('sha256', $setupToken), $user->id, now()->addMinutes(15));
+            return redirect()->away($frontend . '/?google_setup_token=' . urlencode($setupToken));
+        }
+
         $user->tokens()->delete();
         $token = $user->createToken('vibe-web')->plainTextToken;
 
-        $frontend = rtrim((string) config('services.vibe.frontend_url', 'http://localhost:5500'), '/');
         return redirect()->away($frontend . '/?google_token=' . $token);
+    }
+
+    private function ensureMinimumAge(string $birthDate): void
+    {
+        abort_unless($this->hasMinimumAge($birthDate), 422, 'O uso do Vibe é permitido apenas para maiores de 14 anos.');
+    }
+
+    private function hasMinimumAge(mixed $birthDate): bool
+    {
+        return $birthDate !== null && Carbon::parse($birthDate)->startOfDay()->lte(now()->startOfDay()->subYears(14));
     }
 }

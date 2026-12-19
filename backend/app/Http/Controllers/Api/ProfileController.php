@@ -7,6 +7,7 @@ use App\Http\Resources\VideoResource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Support\Facades\DB;
 use App\Services\CloudinaryImageUploader;
 use App\Models\Comment;
 use App\Models\Favorite;
@@ -23,7 +24,14 @@ class ProfileController extends Controller
 
     public function showUser(Request $request, \App\Models\User $user): JsonResponse
     {
-        abort_unless(! $user->is_private || $request->user('sanctum')?->is($user), 404);
+        $viewer = $request->user('sanctum');
+        abort_if($viewer && ($viewer->blockedUsers()->whereKey($user->id)->exists() || $viewer->blockedByUsers()->whereKey($user->id)->exists()), 404);
+        abort_unless(
+            ! $user->is_private
+                || $viewer?->is($user)
+                || $viewer?->following()->whereKey($user->id)->exists(),
+            404,
+        );
         return $this->profileResponse($request, $user, false);
     }
 
@@ -32,6 +40,10 @@ class ProfileController extends Controller
         $viewer = $request->user('sanctum');
         $followingIds = $viewer?->following()->pluck('users.id')->all() ?? [];
         $hiddenIds = $viewer?->hiddenUsers()->pluck('users.id')->all() ?? [];
+        $blockedIds = $viewer
+            ? DB::table('user_blocks')->where('blocker_id', $viewer->id)->select('blocked_id')
+                ->union(DB::table('user_blocks')->where('blocked_id', $viewer->id)->select('blocker_id'))->pluck('blocked_id')->all()
+            : [];
         $followingSet = array_fill_keys(array_map('intval', $followingIds), true);
         $interestTerms = collect($viewer?->interests ?? [])
             ->map(fn ($interest) => mb_strtolower(trim((string) $interest)))
@@ -39,7 +51,7 @@ class ProfileController extends Controller
 
         $users = \App\Models\User::query()
             ->when($viewer, fn ($query) => $query->where('id', '<>', $viewer->id))
-            ->whereNotIn('id', array_merge($followingIds, $hiddenIds))
+            ->whereNotIn('id', array_merge($followingIds, $hiddenIds, $blockedIds))
             ->where('is_private', false)
             ->withCount(['videos', 'followers'])
             ->limit(60)
@@ -73,6 +85,14 @@ class ProfileController extends Controller
 
     private function profileResponse(Request $request, $user, bool $includePrivate): JsonResponse
     {
+        $viewer = $request->user('sanctum');
+        $viewerId = $viewer?->id;
+        if ($viewer) {
+            $request->attributes->set(
+                'following_user_ids',
+                $viewer->following()->pluck('users.id')->flip()->all(),
+            );
+        }
         $tab = $request->string('tab', 'videos')->toString();
         if (! $includePrivate) $tab = 'videos';
         $user->loadCount(['videos', 'followers', 'following']);
@@ -81,14 +101,31 @@ class ProfileController extends Controller
         $videos = match ($tab) {
             'liked' => \App\Models\Video::whereHas('likes', fn ($query) => $query->where('user_id', $user->id)),
             'favorites' => \App\Models\Video::whereHas('favorites', fn ($query) => $query->where('user_id', $user->id)),
+            'drafts' => $includePrivate && $viewer?->is($user)
+                ? $user->videos()->where('status', 'draft')
+                : $user->videos()->whereRaw('1 = 0'),
             default => $user->videos(),
         };
-        $videos->visibleTo($request->user('sanctum'));
-        $videos = $videos->orderByRaw('pinned_at IS NULL')->latest()->with('user')->withCount(['likes', 'comments', 'favorites'])->get();
+        if ($tab !== 'drafts') {
+            $videos->visibleTo($viewer);
+        }
+        $videos = $videos
+            ->orderByRaw('pinned_at IS NULL')
+            ->latest()
+            ->with('user')
+            ->withCount(['likes', 'comments', 'favorites'])
+            ->withExists([
+                'likes as liked_by_current_user' => fn ($query) => $query->where('user_id', $viewerId),
+                'favorites as favorited_by_current_user' => fn ($query) => $query->where('user_id', $viewerId),
+            ])
+            ->get();
 
         return response()->json([
             'user' => array_merge($this->userData($user, $includePrivate), [
-                'is_following' => (bool) ($request->user('sanctum')?->following()->whereKey($user->id)->exists()),
+                'is_following' => (bool) ($viewer?->following()->whereKey($user->id)->exists()),
+                'follow_requested' => (bool) ($viewer && DB::table('follow_requests')
+                    ->where('requester_id', $viewer->id)
+                    ->where('requested_id', $user->id)->where('status', 'pending')->exists()),
             ]),
             'videos' => VideoResource::collection($videos)->resolve(),
         ]);
@@ -107,6 +144,10 @@ class ProfileController extends Controller
             'show_liked_videos' => ['sometimes', 'boolean'],
             'allow_following' => ['sometimes', 'boolean'],
             'allow_comments' => ['sometimes', 'boolean'],
+            'allow_downloads' => ['sometimes', 'boolean'],
+            'comment_policy' => ['sometimes', Rule::in(['everyone', 'followers', 'none'])],
+            'hidden_words' => ['sometimes', 'array', 'max:100'],
+            'hidden_words.*' => ['string', 'min:1', 'max:80'],
             'interests' => ['sometimes', 'array', 'max:100'],
             'interests.*' => ['string', 'max:40'],
             'onboarding_completed' => ['sometimes', 'boolean'],
@@ -171,6 +212,15 @@ class ProfileController extends Controller
             'show_liked_videos' => (bool) $user->show_liked_videos,
             'allow_following' => (bool) $user->allow_following,
             'allow_comments' => (bool) $user->allow_comments,
+            ...($includePrivate ? [
+                'has_google' => (bool) $user->google_id,
+                'allow_downloads' => (bool) $user->allow_downloads,
+                'comment_policy' => $user->comment_policy ?? 'everyone',
+                'hidden_words' => $user->hidden_words ?? [],
+                'birth_date' => $user->birth_date?->toDateString(),
+                'terms_accepted_at' => $user->terms_accepted_at,
+                'terms_version' => $user->terms_version,
+            ] : []),
             'interests' => $user->interests ?? [],
             'onboarding_completed' => (bool) $user->onboarding_completed,
             'videos_count' => $user->videos_count ?? 0,

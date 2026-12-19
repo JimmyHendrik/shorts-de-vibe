@@ -9,6 +9,7 @@ use App\Models\HiddenVideo;
 use App\Models\User;
 use App\Models\Video;
 use App\Models\VideoReport;
+use App\Models\Report;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -44,8 +45,13 @@ class FeedSafetyController extends Controller
     {
         abort_unless($video->isVisibleTo($request->user()), 404);
         $data = $request->validate([
-            'reason' => ['sometimes', Rule::in(['spam', 'hate', 'nudity', 'violence', 'copyright', 'other'])],
+            'reason' => ['sometimes', Rule::in(['spam', 'hate', 'nudity', 'violence', 'copyright', 'minor', 'other'])],
+            'details' => ['nullable', 'string', 'max:2000'],
         ]);
+        Report::firstOrCreate(
+            ['reporter_id' => $request->user()->id, 'target_type' => 'video', 'target_id' => $video->id],
+            ['reason' => $data['reason'] ?? 'other', 'details' => $data['details'] ?? null],
+        );
         VideoReport::firstOrCreate(
             ['user_id' => $request->user()->id, 'video_id' => $video->id],
             ['reason' => $data['reason'] ?? 'other'],
@@ -68,8 +74,13 @@ class FeedSafetyController extends Controller
         );
 
         $data = $request->validate([
-            'reason' => ['sometimes', Rule::in(['spam', 'hate', 'nudity', 'violence', 'copyright', 'other'])],
+            'reason' => ['sometimes', Rule::in(['spam', 'hate', 'nudity', 'violence', 'copyright', 'minor', 'other'])],
+            'details' => ['nullable', 'string', 'max:2000'],
         ]);
+        Report::firstOrCreate(
+            ['reporter_id' => $request->user()->id, 'target_type' => 'comment', 'target_id' => $comment->id],
+            ['reason' => $data['reason'] ?? 'other', 'details' => $data['details'] ?? null],
+        );
         $report = VideoReport::firstOrCreate(
             ['user_id' => $request->user()->id, 'comment_id' => $comment->id],
             ['video_id' => $comment->video_id, 'reason' => $data['reason'] ?? 'other'],
@@ -88,6 +99,24 @@ class FeedSafetyController extends Controller
             'message' => 'Denúncia enviada para análise.',
             'created' => $report->wasRecentlyCreated,
         ], $report->wasRecentlyCreated ? 201 : 200);
+    }
+
+    public function reportUser(Request $request, User $user): JsonResponse
+    {
+        abort_if($user->is($request->user()), 422, 'Você não pode denunciar sua própria conta.');
+        $blocked = $request->user()->blockedUsers()->whereKey($user->id)->exists()
+            || $request->user()->blockedByUsers()->whereKey($user->id)->exists();
+        abort_if($blocked, 404);
+        $data = $request->validate([
+            'reason' => ['required', Rule::in(['spam', 'hate', 'nudity', 'violence', 'copyright', 'minor', 'other'])],
+            'details' => ['nullable', 'string', 'max:2000'],
+        ]);
+        $report = Report::firstOrCreate(
+            ['reporter_id' => $request->user()->id, 'target_type' => 'user', 'target_id' => $user->id],
+            ['reason' => $data['reason'], 'details' => $data['details'] ?? null],
+        );
+
+        return response()->json(['message' => 'Denúncia enviada para análise.', 'created' => $report->wasRecentlyCreated], $report->wasRecentlyCreated ? 201 : 200);
     }
 
     private function ensureVideoVisibleTo(Request $request, Video $video): void

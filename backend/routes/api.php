@@ -12,6 +12,8 @@ use App\Http\Controllers\Api\PlaylistController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\FeedSafetyController;
 use App\Http\Controllers\Api\ModerationController;
+use App\Http\Controllers\Api\AccountController;
+use App\Http\Controllers\Api\DirectMessageController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('auth')->group(function () {
@@ -21,6 +23,7 @@ Route::prefix('auth')->group(function () {
     Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:auth-login');
     Route::post('/forgot-password', [AuthController::class, 'forgotPassword'])->middleware('throttle:auth-password-reset');
     Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:auth-password-reset');
+    Route::post('/complete-legal', [AuthController::class, 'completeLegalSetup'])->middleware('throttle:auth-register');
     Route::get('/reset-password/{token}', [AuthController::class, 'showResetForm'])->name('password.reset');
     Route::get('/verify-email/{id}/{hash}', [AuthController::class, 'verifyEmail'])
         ->middleware('signed')
@@ -29,15 +32,24 @@ Route::prefix('auth')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
         Route::post('/logout', [AuthController::class, 'logout']);
         Route::post('/email/verification-notification', [AuthController::class, 'sendVerification'])->middleware('throttle:auth-verification');
-        Route::middleware('verified')->group(function () {
+        Route::middleware(['verified', 'legal.completed'])->group(function () {
             Route::get('/profile', [ProfileController::class, 'show']);
             Route::patch('/profile', [ProfileController::class, 'update']);
             Route::post('/profile/image', [ProfileController::class, 'uploadImage'])->middleware('throttle:uploads');
+            Route::get('/account/export', [AccountController::class, 'export']);
+            Route::patch('/account/credentials', [AccountController::class, 'updateCredentials']);
+            Route::delete('/account', [AccountController::class, 'destroy']);
+            Route::get('/account/blocked-users', [AccountController::class, 'blockedUsers']);
+            Route::get('/account/follow-requests', [AccountController::class, 'followRequests']);
+            Route::post('/account/follow-requests/{followRequest}', [AccountController::class, 'decideFollowRequest']);
         });
     });
 });
 
 Route::middleware('throttle:public-api')->group(function (): void {
+    Route::get('/legal/contact', fn () => response()->json([
+        'privacy_contact' => config('services.vibe.privacy_contact'),
+    ]));
     Route::get('/videos', [VideoController::class, 'index']);
     Route::get('/videos/{video}', [VideoController::class, 'show']);
     Route::post('/videos/{video}/view', [VideoController::class, 'registerView'])->middleware('throttle:metrics');
@@ -50,11 +62,17 @@ Route::middleware('throttle:public-api')->group(function (): void {
     Route::get('/users/{user}/following', [FollowController::class, 'indexFollowing']);
 });
 
-Route::middleware(['auth:sanctum', 'verified', 'throttle:verified-actions'])->group(function () {
+Route::middleware(['auth:sanctum', 'verified', 'legal.completed', 'throttle:verified-actions'])->group(function () {
     Route::get('/notifications', [NotificationController::class, 'index']);
     Route::post('/notifications/read-all', [NotificationController::class, 'readAll']);
     Route::post('/notifications/{notification}/read', [NotificationController::class, 'markRead']);
     Route::get('/notifications/unread-count', [NotificationController::class, 'unreadCount']);
+    Route::get('/messages/conversations', [DirectMessageController::class, 'conversations']);
+    Route::get('/messages', [DirectMessageController::class, 'index']);
+    Route::post('/messages', [DirectMessageController::class, 'store'])->middleware('throttle:comments');
+    Route::post('/users/{user}/block', [AccountController::class, 'block']);
+    Route::delete('/users/{user}/block', [AccountController::class, 'unblock']);
+    Route::post('/users/{user}/report', [FeedSafetyController::class, 'reportUser'])->middleware('throttle:reports');
     Route::get('/history/videos', [VideoController::class, 'history']);
     Route::get('/moderation/reports', [ModerationController::class, 'index']);
     Route::patch('/moderation/reports/{report}', [ModerationController::class, 'update']);

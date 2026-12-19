@@ -6,6 +6,7 @@ use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\Idempotency;
+use App\Http\Middleware\EnsureLegalProfileComplete;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -16,7 +17,10 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->append(SecurityHeaders::class);
-        $middleware->alias(['idempotency' => Idempotency::class]);
+        $middleware->alias([
+            'idempotency' => Idempotency::class,
+            'legal.completed' => EnsureLegalProfileComplete::class,
+        ]);
         $middleware->redirectGuestsTo(
             fn (Request $request) => $request->is('api/*') ? null : route('login'),
         );

@@ -35,12 +35,20 @@ let isUsingDemoFeed = false;
 let feedMode = 'discover';
 let activeVideoId = null;
 let activeVideoElement = null;
+let detailVideoItems = [];
+let detailVideoIndex = 0;
 const viewedVideoIds = new Set();
 const SAVED_VIDEOS_STORAGE_KEY = 'vibe_saved_videos_v1';
 const DIRECT_MESSAGES_STORAGE_KEY = 'vibe_direct_messages_v1';
+const VIDEO_DRAFT_DB_NAME = 'vibe-video-drafts';
+let localDraftObjectUrls = [];
 let authToken = sessionStorage.getItem('vibe_auth_token');
 let authenticatedUser = null;
 let authMode = 'login';
+let legalSetupPending = false;
+let googleSetupToken = null;
+let deepLinkHandled = false;
+let reportTarget = null;
 const { apiUrl, apiRequest, getApiErrorMessage } = window.VibeApiClient({
     baseUrl: API_BASE_URL,
     getToken: () => authToken,
@@ -176,6 +184,61 @@ function saveLocalDirectMessage(recipientId, message) {
     } catch {
         return false;
     }
+}
+
+function openVideoDraftDatabase() {
+    return new Promise((resolve, reject) => {
+        const request = indexedDB.open(VIDEO_DRAFT_DB_NAME, 1);
+        request.onupgradeneeded = () => {
+            if (!request.result.objectStoreNames.contains('drafts')) {
+                request.result.createObjectStore('drafts', { keyPath: 'id' });
+            }
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error || new Error('Não foi possível abrir os rascunhos.'));
+    });
+}
+
+async function saveLocalVideoDraft(file, metadata) {
+    const database = await openVideoDraftDatabase();
+    const id = crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    await new Promise((resolve, reject) => {
+        const transaction = database.transaction('drafts', 'readwrite');
+        transaction.objectStore('drafts').put({
+            id,
+            owner_id: String(authenticatedUser.id),
+            file,
+            file_name: file.name,
+            content_type: file.type,
+            metadata,
+            created_at: new Date().toISOString(),
+        });
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error || new Error('Não foi possível salvar o rascunho.'));
+    });
+    database.close();
+}
+
+async function getLocalVideoDrafts() {
+    const database = await openVideoDraftDatabase();
+    const drafts = await new Promise((resolve, reject) => {
+        const request = database.transaction('drafts', 'readonly').objectStore('drafts').getAll();
+        request.onsuccess = () => resolve(request.result || []);
+        request.onerror = () => reject(request.error || new Error('Não foi possível carregar os rascunhos.'));
+    });
+    database.close();
+    return drafts.filter(draft => draft.owner_id === String(authenticatedUser?.id));
+}
+
+async function deleteLocalVideoDraft(id) {
+    const database = await openVideoDraftDatabase();
+    await new Promise((resolve, reject) => {
+        const transaction = database.transaction('drafts', 'readwrite');
+        transaction.objectStore('drafts').delete(id);
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error || new Error('Não foi possível excluir o rascunho.'));
+    });
+    database.close();
 }
 
 // --- 2. Renderização ---
@@ -520,21 +583,18 @@ async function denunciarComentario(comment) {
         return;
     }
 
-    try {
-        await apiRequest(`/comments/${comment.id}/report`, {
-            method: 'POST',
-            body: { reason: 'other' },
-        });
-        setFeedStatus('Denúncia enviada para análise.', { visible: true });
-    } catch (error) {
-        setFeedStatus(error.message || 'Não foi possível denunciar o comentário.', { visible: true });
-    }
+    abrirDenuncia('comment', comment.id);
 }
 
 // --- 3. Seleção dos elementos ---
 const container = document.querySelector('.videos-container');
 const commentsModal = document.querySelector('.comments-modal');
 const commentsContent = document.querySelector('.comments-content');
+const videoDetailOverlay = document.getElementById('video-detail-overlay');
+const videoDetailContent = document.getElementById('video-detail-content');
+const videoDetailClose = document.getElementById('video-detail-close');
+const videoDetailPrevious = document.getElementById('video-detail-previous');
+const videoDetailNext = document.getElementById('video-detail-next');
 const commentsList = document.querySelector('.comments-list');
 const closeComments = document.querySelector('.close-comments');
 const commentInput = document.querySelector('.comment-input input');
@@ -583,6 +643,7 @@ const publishAgeRestricted = document.getElementById('publish-age-restricted');
 const publishHighQuality = document.getElementById('publish-high-quality');
 const publishBack = document.getElementById('publish-back');
 const publishSubmit = document.getElementById('publish-submit');
+const publishSaveDraft = document.getElementById('publish-save-draft');
 const publishProgress = document.getElementById('publish-progress');
 const publishProgressCircle = document.getElementById('publish-progress-circle');
 const publishProgressValue = document.getElementById('publish-progress-value');
@@ -631,6 +692,15 @@ const authSubmit = document.getElementById('auth-submit');
 const authForgot = document.getElementById('auth-forgot');
 const authToggle = document.getElementById('auth-toggle');
 const authGoogleBtn = document.getElementById('auth-google-btn');
+const authBirthDate = document.getElementById('auth-birth-date');
+const authTermsAccepted = document.getElementById('auth-terms-accepted');
+const cookieConsent = document.getElementById('cookie-consent');
+const reportModal = document.getElementById('report-modal');
+const reportForm = document.getElementById('report-form');
+const reportError = document.getElementById('report-error');
+const inboxMessagesList = document.getElementById('inbox-messages-list');
+const inboxNotificationsTab = document.getElementById('inbox-tab-notifications');
+const inboxMessagesTab = document.getElementById('inbox-tab-messages');
 const closeAuth = document.querySelector('.close-auth');
 const authAccount = document.getElementById('auth-account');
 const authUserName = document.getElementById('auth-user-name');
@@ -904,7 +974,7 @@ function renderizarSugestoesPesquisa(items) {
         video.preload = 'metadata';
         card.addEventListener('click', event => {
             if (event.target.closest('.hashtag-link')) return;
-            abrirFeedDePesquisa(orderedItems.slice(0, 24), index);
+            abrirDetalheDoVideo(orderedItems.slice(0, 24), index);
         });
         const info = document.createElement('div');
         info.className = 'search-video-info';
@@ -1010,31 +1080,166 @@ async function voltarParaInicio({ randomize = false } = {}) {
     }
 }
 
-function abrirFeedDePesquisa(items, selectedIndex = 0, { preserveOrder = false } = {}) {
+function abrirFeedDePesquisa(items, selectedIndex = 0, { preserveOrder = false, mode = 'search', headerButton = btnSearch, autoplay = false } = {}) {
     if (!items?.length) return;
+    const normalizedItems = items.map(item => (item.src ? item : normalizeApiVideo(item)));
     const orderedItems = preserveOrder
-        ? [...items.slice(selectedIndex), ...items.slice(0, selectedIndex)]
-        : items;
+        ? [...normalizedItems.slice(selectedIndex), ...normalizedItems.slice(0, selectedIndex)]
+        : normalizedItems;
     const selected = orderedItems[0];
     const related = preserveOrder
         ? orderedItems.slice(1)
-        : ordenarFeedPorInteresses(items.filter(item => item !== selected));
+        : ordenarFeedPorInteresses(normalizedItems.filter(item => item !== selected));
     feedVideos = [selected, ...related];
     nextFeedUrl = null;
-    feedMode = 'search';
+    feedMode = mode;
     searchMode = false;
     document.getElementById('top').classList.remove('search-page-active');
     searchToolbar.hidden = true;
     searchPage.hidden = true;
-    marcarCabecalhoAtivo(btnSearch);
+    marcarCabecalhoAtivo(headerButton);
     renderVideos(feedVideos);
     refreshVideoBindings();
     const firstVideo = container.querySelector('video');
     if (firstVideo) {
         manuallyStartedVideos.add(firstVideo);
         firstVideo.dataset.userRequested = 'true';
+        if (autoplay) {
+            if (!audioUnlocked) unlockAudio(firstVideo);
+            playVideo(firstVideo);
+        }
     }
     requestAnimationFrame(() => container.scrollTo({ top: 0, behavior: 'auto' }));
+}
+
+function abrirDetalheDoVideo(items, selectedIndex = 0, { preserveOrder = false } = {}) {
+    if (!items?.length) return;
+    if (commentsModal.classList.contains('active')) {
+        commentsRequestId++;
+        commentsModal.classList.remove('active');
+    }
+    const normalizedItems = items.map(item => (item.src ? item : normalizeApiVideo(item)));
+    const safeIndex = Math.max(0, Math.min(Number(selectedIndex) || 0, normalizedItems.length - 1));
+    detailVideoItems = normalizedItems;
+    detailVideoIndex = safeIndex;
+    feedVideos = detailVideoItems;
+    document.body.classList.add('video-detail-open');
+    videoDetailOverlay.hidden = false;
+    videoDetailOverlay.setAttribute('aria-hidden', 'false');
+    renderDetalheDoVideo();
+}
+
+function renderDetalheDoVideo() {
+    const data = detailVideoItems[detailVideoIndex];
+    if (!data) return;
+    const videoContainer = createVideoElement(data);
+    videoContainer.classList.add('video-detail-card');
+    const video = videoContainer.querySelector('video');
+    const info = videoContainer.querySelector('.video-info');
+    const sidebar = videoContainer.querySelector('.video-sidebar');
+    const detailPanel = document.createElement('aside');
+    detailPanel.className = 'video-detail-panel';
+    const detailTabs = document.createElement('div');
+    detailTabs.className = 'video-detail-tabs';
+    detailTabs.setAttribute('role', 'tablist');
+    const commentsTab = document.createElement('button');
+    commentsTab.type = 'button';
+    commentsTab.className = 'active';
+    commentsTab.dataset.detailTab = 'comments';
+    commentsTab.setAttribute('role', 'tab');
+    commentsTab.textContent = `Comentários (${formatCount(data.comments ?? data.comments_count ?? 0)})`;
+    const creatorTab = document.createElement('button');
+    creatorTab.type = 'button';
+    creatorTab.dataset.detailTab = 'creator';
+    creatorTab.setAttribute('role', 'tab');
+    creatorTab.textContent = 'Vídeos do criador';
+    detailTabs.append(commentsTab, creatorTab);
+    const creatorVideos = document.createElement('div');
+    creatorVideos.className = 'video-detail-creator-videos';
+    creatorVideos.hidden = true;
+    renderVideosDoCriador(creatorVideos, data);
+    detailPanel.append(info, sidebar, detailTabs, creatorVideos);
+    videoContainer.appendChild(detailPanel);
+    videoDetailContent.replaceChildren(videoContainer);
+    videoDetailContent.appendChild(commentsModal);
+    commentsModal.hidden = false;
+    commentsModal.classList.add('active');
+    commentsModal.setAttribute('aria-hidden', 'false');
+    commentsModal.querySelector('.close-comments').hidden = true;
+    commentsModal.querySelector('.comments-header span').textContent = 'Comentários';
+    creatorTab.addEventListener('click', () => {
+        commentsModal.hidden = true;
+        creatorVideos.hidden = false;
+        creatorTab.classList.add('active');
+        commentsTab.classList.remove('active');
+    });
+    commentsTab.addEventListener('click', () => {
+        creatorVideos.hidden = true;
+        commentsModal.hidden = false;
+        creatorTab.classList.remove('active');
+        commentsTab.classList.add('active');
+    });
+    videoDetailPrevious.disabled = detailVideoIndex <= 0;
+    videoDetailNext.disabled = detailVideoIndex >= detailVideoItems.length - 1;
+    if (activeVideoElement && activeVideoElement !== video) pauseVideo(activeVideoElement);
+    activeVideoElement = video;
+    activeVideoId = video.dataset.videoId || null;
+    manuallyStartedVideos.add(video);
+    video.dataset.userRequested = 'true';
+    configurarVideo(video);
+    void abrirComentarios(video);
+    playVideo(video);
+}
+
+function renderVideosDoCriador(target, currentVideo) {
+    const creatorVideos = detailVideoItems.filter(item => String(item.authorId || '') === String(currentVideo.authorId || ''));
+    if (!creatorVideos.length) {
+        const empty = document.createElement('p');
+        empty.className = 'video-detail-empty';
+        empty.textContent = 'Nenhum outro vídeo deste criador.';
+        target.appendChild(empty);
+        return;
+    }
+    creatorVideos.forEach(item => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'video-detail-creator-card';
+        const image = document.createElement('img');
+        image.src = safeMediaUrl(item.thumbnail_url) || safeMediaUrl(item.src || item.video_url);
+        image.alt = '';
+        const caption = document.createElement('span');
+        caption.textContent = item.description || 'Vídeo do criador';
+        card.append(image, caption);
+        card.addEventListener('click', () => {
+            const index = detailVideoItems.indexOf(item);
+            if (index >= 0) {
+                detailVideoIndex = index;
+                renderDetalheDoVideo();
+            }
+        });
+        target.appendChild(card);
+    });
+}
+
+function fecharDetalheDoVideo() {
+    const video = videoDetailContent.querySelector('video');
+    if (video) pauseVideo(video);
+    commentsRequestId++;
+    commentReplyTarget = null;
+    fecharSeletorEmoji();
+    commentsModal.classList.remove('active');
+    commentsModal.hidden = false;
+    commentsModal.setAttribute('aria-hidden', 'false');
+    commentsModal.querySelector('.close-comments').hidden = false;
+    commentsModal.querySelector('.comments-header span').textContent = 'Comentários (0)';
+    commentsContent.style.transform = '';
+    document.querySelector('.app-container').insertBefore(commentsModal, videoOptionsModal);
+    videoDetailOverlay.hidden = true;
+    videoDetailOverlay.setAttribute('aria-hidden', 'true');
+    document.body.classList.remove('video-detail-open');
+    activeVideoElement = null;
+    activeVideoId = null;
+    refreshVideoBindings();
 }
 
 async function executarPesquisa() {
@@ -1086,17 +1291,39 @@ retryFeed.addEventListener('click', () => {
 commentsNotice.addEventListener('click', () => {
     if (!authenticatedUser) solicitarAutenticacao('Entre para publicar um comentário.');
 });
-closeComments.addEventListener('click', fecharComentarios);
+closeComments.addEventListener('click', () => {
+    if (!videoDetailOverlay.hidden) fecharDetalheDoVideo();
+    else fecharComentarios();
+});
+videoDetailClose.addEventListener('click', fecharDetalheDoVideo);
+videoDetailPrevious.addEventListener('click', () => {
+    if (detailVideoIndex <= 0) return;
+    detailVideoIndex -= 1;
+    renderDetalheDoVideo();
+});
+videoDetailNext.addEventListener('click', () => {
+    if (detailVideoIndex >= detailVideoItems.length - 1) return;
+    detailVideoIndex += 1;
+    renderDetalheDoVideo();
+});
+videoDetailOverlay.addEventListener('click', event => {
+    if (event.target === videoDetailOverlay) fecharDetalheDoVideo();
+});
 closeVideoOptions.addEventListener('click', fecharOpcoesVideo);
 videoOptionsModal.addEventListener('click', event => { if (event.target === videoOptionsModal) fecharOpcoesVideo(); });
 videoOptionsModal.querySelectorAll('[data-video-option]').forEach(button => button.addEventListener('click', () => void executarOpcaoVideo(button.dataset.videoOption)));
 commentsModal.addEventListener('click', e => {
+    if (!videoDetailOverlay.hidden) {
+        if (e.target === commentsModal) fecharDetalheDoVideo();
+        return;
+    }
     if (!commentsContent.contains(e.target)) {
         fecharComentarios();
     }
 });
 document.addEventListener('click', e => {
     if (!commentsModal.classList.contains('active')) return;
+    if (!videoDetailOverlay.hidden) return;
     if (commentsContent.contains(e.target)) return;
     if (e.target.closest('.sidebar-icon.comment')) return;
     fecharComentarios();
@@ -1777,6 +2004,29 @@ publishSubmit.addEventListener('click', async () => {
     }
     void publicarVideo(file, metadata);
 });
+publishSaveDraft.addEventListener('click', async () => {
+    if (!pendingPublishFile || !authenticatedUser) return;
+    publishSaveDraft.disabled = true;
+    const metadata = {
+        description: publishDescription.value.trim(),
+        location: publishLocation.value.trim(),
+        visibility: publishVisibility.value,
+        allow_comments: publishAllowComments.checked,
+        allow_reuse: publishAllowReuse.checked,
+        is_ai_generated: publishAiGenerated.checked,
+        age_restricted: publishAgeRestricted.checked,
+        high_quality: publishHighQuality.checked,
+    };
+    try {
+        await saveLocalVideoDraft(pendingPublishFile, metadata);
+        publishStatus.textContent = 'Rascunho salvo neste dispositivo. Você pode retomá-lo na aba Rascunhos do perfil.';
+        setFeedStatus('Rascunho salvo.');
+    } catch (error) {
+        publishStatus.textContent = error.message || 'Não foi possível salvar o rascunho neste dispositivo.';
+    } finally {
+        publishSaveDraft.disabled = false;
+    }
+});
 audioUnlockButton.addEventListener('click', () => {
     const target = activeVideoElement || videos?.[activeVideoIndex] || videos?.[0];
     if (!target) return;
@@ -1817,15 +2067,13 @@ videoFileInput.addEventListener('change', () => {
     }
     prepararPublicacao(videoFileInput.files?.[0]);
 });
-closeAuth.addEventListener('click', fecharAutenticacao);
+closeAuth.addEventListener('click', () => fecharAutenticacao(true));
 authModal.addEventListener('click', event => {
-    if (event.target === authModal) fecharAutenticacao();
+    if (event.target === authModal) fecharAutenticacao(true);
 });
 authToggle.addEventListener('click', alternarModoAutenticacao);
 if (authGoogleBtn) {
-    authGoogleBtn.addEventListener('click', () => {
-        window.location.href = apiUrl('/auth/google/redirect');
-    });
+    authGoogleBtn.addEventListener('click', iniciarGoogleAuth);
 }
 authForgot.addEventListener('click', () => void solicitarRedefinicaoSenha());
 authForm.addEventListener('submit', event => {
@@ -1933,6 +2181,23 @@ profileForm.addEventListener('submit', event => {
     event.preventDefault();
     void salvarPerfil();
 });
+document.getElementById('profile-account-settings').addEventListener('click', () => {
+    profileSettingsMenu.hidden = true;
+    document.getElementById('account-settings').hidden = !document.getElementById('account-settings').hidden;
+    profileForm.hidden = true;
+});
+document.getElementById('manage-blocked-users').addEventListener('click', () => void abrirUsuariosBloqueados());
+document.getElementById('manage-follow-requests').addEventListener('click', () => void abrirSolicitacoesSeguir());
+document.getElementById('export-account-data').addEventListener('click', () => void exportarDadosConta());
+document.getElementById('credentials-form').addEventListener('submit', event => {
+    event.preventDefault();
+    void atualizarCredenciaisConta();
+});
+document.getElementById('delete-account').addEventListener('click', () => void excluirConta());
+document.getElementById('profile-report').addEventListener('click', () => {
+    if (profileTargetUserId) abrirDenuncia('user', profileTargetUserId);
+});
+document.getElementById('profile-block').addEventListener('click', () => void bloquearPerfilAtual());
 document.getElementById('profile-edit-avatar').addEventListener('input', event => {
     editProfileAvatar.src = safeMediaUrl(event.target.value.trim()) || 'img/vibe-mark.png';
 });
@@ -1950,7 +2215,11 @@ legalModal.addEventListener('click', event => {
     if (event.target === legalModal) fecharModalLegal();
 });
 document.querySelectorAll('[data-legal-document]').forEach(button => {
-    button.addEventListener('click', () => abrirModalLegal(button.dataset.legalDocument));
+    button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        abrirModalLegal(button.dataset.legalDocument);
+    });
 });
 profileTabs.forEach(tab => {
     tab.addEventListener('click', () => void abrirPerfil(tab.dataset.profileTab || 'videos'));
@@ -1965,6 +2234,20 @@ document.addEventListener('keydown', event => {
     if (!publishProgress.hidden) {
         event.preventDefault();
         return;
+    }
+    if (!videoDetailOverlay.hidden) {
+        if (event.key === 'Escape') {
+            fecharDetalheDoVideo();
+            return;
+        }
+        if (event.key === 'ArrowUp' && !event.target.matches('input, textarea')) {
+            videoDetailPrevious.click();
+            return;
+        }
+        if (event.key === 'ArrowDown' && !event.target.matches('input, textarea')) {
+            videoDetailNext.click();
+            return;
+        }
     }
     if (event.key !== 'Escape') return;
     if (commentsList.querySelector('.comment-menu-items:not([hidden])')) {
@@ -2038,6 +2321,9 @@ container.addEventListener('click', e => {
     }
     if (moreButton) {
         optionsVideo = moreButton.closest('.video-container')?.querySelector('video') || null;
+        const currentData = feedVideos.find(item => String(item.id) === String(optionsVideo?.dataset.videoId));
+        const downloadOption = videoOptionsModal.querySelector('[data-video-option="download"]');
+        downloadOption.hidden = currentData?.allowDownloads === false;
         videoOptionsModal.classList.add('active');
         videoOptionsModal.setAttribute('aria-hidden', 'false');
         return;
@@ -2064,6 +2350,35 @@ container.addEventListener('click', e => {
         if (!video) return;
         compartilharVideo(video);
     }
+});
+
+videoDetailContent.addEventListener('click', event => {
+    const profileLink = event.target.closest('.profile-link');
+    if (profileLink?.dataset.userId) {
+        fecharDetalheDoVideo();
+        void abrirPerfil('videos', profileLink.dataset.userId);
+        return;
+    }
+    const card = event.target.closest('.video-container');
+    if (!card) return;
+    const video = card.querySelector('video');
+    const likeButton = event.target.closest('.sidebar-icon.like');
+    const favoriteButton = event.target.closest('.sidebar-icon.favorite');
+    const commentButton = event.target.closest('.sidebar-icon.comment');
+    const shareButton = event.target.closest('.sidebar-icon.share');
+    const moreButton = event.target.closest('.sidebar-icon.more');
+    const followButton = event.target.closest('.video-follow');
+
+    if (followButton) void alternarSeguirNoFeed(followButton);
+    else if (moreButton) {
+        optionsVideo = video;
+        videoOptionsModal.querySelector('[data-video-option="download"]').hidden = detailVideoItems[detailVideoIndex]?.allowDownloads === false;
+        videoOptionsModal.classList.add('active');
+        videoOptionsModal.setAttribute('aria-hidden', 'false');
+    } else if (likeButton) void toggleLike(likeButton);
+    else if (favoriteButton) void toggleFavorite(favoriteButton);
+    else if (commentButton) void abrirComentarios(video);
+    else if (shareButton) compartilharVideo(video);
 });
 
 // --- 5. Vídeos ---
@@ -2265,7 +2580,7 @@ function marcarVideoIndisponivel(video) {
 }
 
 function playVideo(video) {
-    if (video === videos[0] && !manuallyStartedVideos.has(video)) {
+    if (videos && video === videos[0] && !manuallyStartedVideos.has(video)) {
         pauseVideo(video);
         setPlayIconState(video, false);
         return;
@@ -2489,6 +2804,7 @@ async function loadInitialFeed(mode = feedMode, { randomize = false } = {}) {
         }
 
         feedVideos = randomize ? embaralharFeed(apiVideos) : ordenarFeedPorInteresses(apiVideos);
+        await carregarVideoCompartilhado();
         if (useDemoFallback && apiVideos.length < FEED_PAGE_SIZE) {
             const apiSources = new Set(apiVideos.map(video => video.src));
             feedVideos.push(...getDemoVideos().filter(video => !apiSources.has(video.src)));
@@ -2504,7 +2820,11 @@ async function loadInitialFeed(mode = feedMode, { randomize = false } = {}) {
 
         renderVideos(feedVideos);
         refreshVideoBindings();
-    if (randomize) container.scrollTo({ top: 0, behavior: 'auto' });
+        if (new URLSearchParams(window.location.search).has('v')) {
+            requestAnimationFrame(() => container.firstElementChild?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+        } else if (randomize) {
+            container.scrollTo({ top: 0, behavior: 'auto' });
+        }
         if (feedMode === 'following' && !authenticatedUser) {
             setFeedStatus('Entre para ver vídeos de quem você segue.', { visible: true });
         } else {
@@ -2522,6 +2842,24 @@ async function loadInitialFeed(mode = feedMode, { randomize = false } = {}) {
     setFeedStatus('Não foi possível carregar o feed.', { visible: true });
     } finally {
         isLoadingFeed = false;
+    }
+}
+
+async function carregarVideoCompartilhado() {
+    if (deepLinkHandled) return;
+    const videoId = new URLSearchParams(window.location.search).get('v');
+    if (!videoId) {
+        deepLinkHandled = true;
+        return;
+    }
+    deepLinkHandled = true;
+    if (!/^\d+$/.test(videoId)) return;
+    try {
+        const payload = await apiRequest(`/videos/${videoId}`, { includeAuth: Boolean(authToken) });
+        const sharedVideo = normalizeApiVideo(payload.data || payload);
+        feedVideos = [sharedVideo, ...feedVideos.filter(video => String(video.id) !== String(sharedVideo.id))];
+    } catch (error) {
+        setFeedStatus(error.message || 'Este vídeo não está disponível.', { visible: true });
     }
 }
 
@@ -2578,8 +2916,8 @@ function atualizarInterfaceAutenticacao() {
     btnProfile.querySelector('i').hidden = showAvatar;
     if (showAvatar && profileNavAvatar.src !== avatarUrl) profileNavAvatar.src = avatarUrl;
     btnProfile.querySelector('span').textContent = isAuthenticated ? 'EU' : 'Entrar';
-    authAccount.hidden = !isAuthenticated;
-    authForm.hidden = isAuthenticated;
+    authAccount.hidden = !isAuthenticated || legalSetupPending;
+    authForm.hidden = isAuthenticated && !legalSetupPending;
     if (notificationTabModeration) notificationTabModeration.hidden = !isAuthenticated || authenticatedUser.is_moderator !== true;
 
     if (isAuthenticated) {
@@ -2600,32 +2938,105 @@ let profileActiveTab = 'videos';
 let directMessageRecipientId = null;
 let directMessageThread = [];
 let directMessageRequestId = 0;
+let directMessagePollTimer = null;
 
 function abrirModalLegal(documentType) {
     const legalDocuments = {
         terms: {
-            title: 'Termos de Uso',
-            paragraphs: [
-                'Use o Vibe de forma responsável e publique apenas conteúdos que você tenha direito de compartilhar.',
-                'Respeite os demais usuários e não utilize a plataforma para atividades ilegais, abusivas ou que violem direitos de terceiros.',
+            title: 'Termos de Uso e Diretrizes da Comunidade',
+            sections: [
+                ['1. Uso e elegibilidade', [
+                    'O Vibe pode ser utilizado somente por pessoas com 14 anos completos ou mais. Ao criar uma conta, você declara que as informações fornecidas são verdadeiras e que manterá suas credenciais em segurança.',
+                    'Você é responsável pelas atividades realizadas em sua conta e deve respeitar a legislação brasileira, inclusive o Marco Civil da Internet e a legislação de direitos autorais.',
+                ]],
+                ['2. Conteúdo e direitos autorais', [
+                    'Você deve publicar apenas vídeos, áudios, imagens, textos e demais materiais que tenha criado ou para os quais possua autorização e licença suficientes. Atribuir crédito não substitui autorização quando ela for exigida.',
+                    'Você mantém a titularidade do conteúdo que publica. A licença técnica necessária à operação do Vibe está descrita na Autorização de Uso de Imagem, Voz e Conteúdo e pode ser revogada pela exclusão do conteúdo ou da conta, observadas cópias de segurança e obrigações legais.',
+                    'O Vibe poderá remover conteúdo mediante solicitação válida de titular de direitos ou determinação de autoridade competente, assegurando canal de contestação quando aplicável.',
+                ]],
+                ['3. Diretrizes da comunidade', [
+                    'É proibido publicar conteúdo ilícito, ameaças, perseguição, assédio, discurso de ódio, exploração sexual, nudez não consentida, violência real, fraude, spam, violação de privacidade ou material que explore menores.',
+                    'Não publique dados pessoais de terceiros sem base legal ou autorização. Denúncias podem ser analisadas por moderadores e resultar em remoção de conteúdo, restrição ou suspensão de conta.',
+                ]],
+                ['4. Responsabilidade e disponibilidade', [
+                    'O criador é responsável pela legalidade, precisão e permissões do material que envia. O Vibe fornece ferramentas de publicação e interação, mas não endossa opiniões de usuários.',
+                    'O serviço pode sofrer interrupções para manutenção, segurança ou cumprimento legal. O Vibe não garante alcance, recomendações ou disponibilidade ininterrupta.',
+                ]],
+                ['5. Moderação, encerramento e alterações', [
+                    'Podemos restringir conteúdo ou contas diante de violação destes termos, risco a pessoas, fraude ou ordem legal, com registro das medidas e canal de contato para revisão.',
+                    'Alterações materiais destes termos serão informadas no serviço. A versão e o momento do aceite ficam registrados na conta.',
+                ]],
             ],
         },
         privacy: {
-            title: 'Política de Privacidade',
-            paragraphs: [
-                'O Vibe utiliza os dados da conta e as informações fornecidas durante o uso para oferecer recursos como perfil, feed e interação.',
-                'Não compartilhe informações pessoais sensíveis em conteúdos ou mensagens. Consulte a política oficial do serviço antes de fornecer dados adicionais.',
+            title: 'Política de Privacidade (LGPD)',
+            sections: [
+                ['1. Dados tratados', [
+                    'Tratamos dados cadastrais e de autenticação, como nome, nome de usuário, e-mail, data de nascimento e identificadores de login social; conteúdo publicado, comentários, mensagens e interações; métricas de visualização, curtidas, compartilhamentos e registros técnicos de segurança.',
+                    'A localização GPS é opcional e só é usada quando você autoriza o acesso e escolhe associá-la a uma publicação. A permissão pode ser negada no dispositivo.',
+                    'Endereço IP e registros de acesso podem ser tratados para segurança, prevenção de abuso e cumprimento do Marco Civil da Internet, pelo prazo legal aplicável.',
+                ]],
+                ['2. Finalidades e bases legais', [
+                    'Usamos os dados para criar e proteger a conta, exibir o feed e perfis, permitir publicação e interação, personalizar recomendações, atender solicitações do titular, prevenir fraude e cumprir obrigações legais. O tratamento se baseia na execução do serviço, consentimento quando solicitado, legítimo interesse avaliado e cumprimento de obrigação legal.',
+                ]],
+                ['3. Compartilhamento e armazenamento', [
+                    'Dados podem ser processados por fornecedores de hospedagem, banco de dados, envio de e-mail, autenticação Google e armazenamento/transcodificação de mídia, estritamente para operação do Vibe e sob medidas contratuais de segurança. Não vendemos dados pessoais.',
+                    'Os dados são mantidos pelo tempo necessário à prestação do serviço e às finalidades informadas. Registros de acesso podem ter retenção determinada pelo Marco Civil da Internet; backups podem permanecer por ciclo técnico limitado após exclusão.',
+                    'Podem ocorrer transferências internacionais por fornecedores de infraestrutura, com salvaguardas adequadas à LGPD.',
+                ]],
+                ['4. Direitos do titular', [
+                    'Você pode solicitar confirmação e acesso, correção, anonimização, portabilidade, informação sobre compartilhamentos, revisão de decisões automatizadas, oposição e eliminação de dados tratados com consentimento, nos limites legais. Há ferramentas de exportação e exclusão nas configurações da conta.',
+                    'O consentimento pode ser revogado para tratamentos baseados nele. Isso não afeta tratamentos necessários para cumprir lei, proteger direitos ou executar o serviço solicitado.',
+                ]],
+                ['5. Segurança e contato', [
+                    'Adotamos controles técnicos e organizacionais compatíveis com o risco, sem poder garantir segurança absoluta na internet. Notifique-nos imediatamente se suspeitar de acesso indevido.',
+                    'Contato do encarregado de dados (DPO): privacidade@vibe.app. Para solicitações, informe o e-mail da conta e descreva seu pedido; poderemos validar sua identidade antes de atendê-lo.',
+                ]],
+                ['6. Marco Civil da Internet', [
+                    'Registros de acesso à aplicação são protegidos e mantidos pelo prazo legal, com acesso restrito e fornecimento a terceiros somente nas hipóteses autorizadas por lei ou por ordem judicial.',
+                ]],
+            ],
+        },
+        authorization: {
+            title: 'Autorização de Uso de Imagem, Voz e Conteúdo',
+            sections: [
+                ['Licença de operação', [
+                    'Ao enviar conteúdo, você concede ao Vibe licença não exclusiva, gratuita, mundial e limitada à operação do serviço para hospedar, armazenar, reproduzir tecnicamente, exibir, transcodificar, gerar miniaturas, distribuir dentro da plataforma e recomendar o conteúdo no feed.',
+                    'A licença não transfere a titularidade nem permite exploração publicitária independente do conteúdo. O Vibe não venderá sua imagem, voz ou obra a terceiros.',
+                ]],
+                ['Imagem, voz e direitos de terceiros', [
+                    'Você declara ter autorização das pessoas identificáveis e dos titulares de direitos necessários à publicação e a esta licença, inclusive para música, gravações, marcas e locais privados quando aplicável. Não publique imagem ou voz de terceiros em contexto que viole direitos ou a lei.',
+                ]],
+                ['Revogação e retirada', [
+                    'A autorização pode ser revogada pela exclusão do vídeo ou da conta. O Vibe cessará novos usos operacionais em prazo razoável e removerá as cópias ativas, ressalvados caches, cópias de segurança temporárias e retenções exigidas por lei ou necessárias à defesa de direitos.',
+                    'A revogação não invalida usos realizados legitimamente antes da exclusão e não elimina cópias baixadas ou compartilhadas por outros usuários antes da retirada.',
+                ]],
             ],
         },
     };
     const document = legalDocuments[documentType];
     if (!document) return;
     legalTitle.textContent = document.title;
-    legalContent.replaceChildren(...document.paragraphs.map(text => {
-        const paragraph = window.document.createElement('p');
-        paragraph.textContent = text;
-        return paragraph;
+    legalContent.replaceChildren(...document.sections.flatMap(([heading, paragraphs]) => {
+        const title = window.document.createElement('h3');
+        title.textContent = heading;
+        return [title, ...paragraphs.map(text => {
+            const paragraph = window.document.createElement('p');
+            paragraph.textContent = text;
+            return paragraph;
+        })];
     }));
+    if (documentType === 'privacy') {
+        const contactParagraph = [...legalContent.querySelectorAll('p')]
+            .find(paragraph => paragraph.textContent.includes('privacidade@vibe.app'));
+        if (contactParagraph) {
+            void apiRequest('/legal/contact', { includeAuth: false }).then(payload => {
+                if (payload.privacy_contact) {
+                    contactParagraph.textContent = `Contato do encarregado de dados (DPO): ${payload.privacy_contact}. Para solicitações, informe o e-mail da conta e descreva seu pedido; poderemos validar sua identidade antes de atendê-lo.`;
+                }
+            }).catch(error => console.warn('Não foi possível carregar o contato de privacidade configurado.', error));
+        }
+    }
     legalModal.classList.add('active');
     legalModal.setAttribute('aria-hidden', 'false');
 }
@@ -2634,6 +3045,101 @@ function fecharModalLegal() {
     legalModal.classList.remove('active');
     legalModal.setAttribute('aria-hidden', 'true');
 }
+
+function ageAtLeast14(birthDate) {
+    if (!birthDate) return false;
+    const birth = new Date(`${birthDate}T00:00:00`);
+    if (Number.isNaN(birth.getTime())) return false;
+    const cutoff = new Date();
+    cutoff.setHours(0, 0, 0, 0);
+    cutoff.setFullYear(cutoff.getFullYear() - 14);
+    return birth <= cutoff;
+}
+
+function showLegalSetup(message = '') {
+    legalSetupPending = true;
+    authForm.classList.remove('register-mode');
+    authForm.classList.add('legal-setup-mode');
+    authAccount.hidden = true;
+    authForm.hidden = false;
+    ['auth-email', 'auth-password', 'auth-name', 'auth-username', 'auth-password-confirmation'].forEach(id => {
+        const field = document.getElementById(id);
+        field.required = false;
+        field.disabled = true;
+    });
+    authBirthDate.value = '';
+    authTermsAccepted.checked = false;
+    authBirthDate.disabled = false;
+    authTermsAccepted.disabled = false;
+    authBirthDate.required = true;
+    authTermsAccepted.required = true;
+    authTitle.textContent = 'Complete seu cadastro';
+    authSubmit.textContent = 'Continuar';
+    authToggle.hidden = true;
+    authForgot.hidden = true;
+    authGoogleBtn.hidden = true;
+    setAuthError(message);
+    authModal.classList.add('active');
+    authModal.setAttribute('aria-hidden', 'false');
+    authBirthDate.focus();
+}
+
+async function completeLegalSetup(setupToken = null) {
+    const birthDate = authBirthDate.value;
+    if (!ageAtLeast14(birthDate)) {
+        setAuthError('O uso do Vibe é permitido apenas para maiores de 14 anos.');
+        return false;
+    }
+    if (!authTermsAccepted.checked) {
+        setAuthError('É necessário aceitar os documentos legais para continuar.');
+        return false;
+    }
+    const credentials = { birth_date: birthDate, terms_accepted: true };
+    if (setupToken) credentials.setup_token = setupToken;
+    const payload = await apiRequest('/auth/complete-legal', {
+        method: 'POST',
+        body: credentials,
+        includeAuth: !setupToken,
+    });
+    authToken = payload.token;
+    authenticatedUser = payload.user;
+    sessionStorage.setItem('vibe_auth_token', authToken);
+    legalSetupPending = false;
+    googleSetupToken = null;
+    welcomeGate.hidden = true;
+    definirModoAutenticacao('login');
+    atualizarInterfaceAutenticacao();
+    void atualizarBadgeNotificacoes();
+    iniciarAtualizacaoNotificacoes();
+    fecharAutenticacao(true);
+    await loadInitialFeed();
+    abrirEscolhaInteresses();
+    return true;
+}
+
+function mostrarBannerCookies() {
+    try {
+        const status = localStorage.getItem('vibe_cookie_consent');
+        if (status === 'accepted' || status === 'shown') return;
+        localStorage.setItem('vibe_cookie_consent', 'shown');
+        cookieConsent.hidden = false;
+    } catch {
+        try {
+            if (sessionStorage.getItem('vibe_cookie_consent_shown') === '1') return;
+            sessionStorage.setItem('vibe_cookie_consent_shown', '1');
+        } catch { /* fallback sem armazenamento */ }
+        cookieConsent.hidden = false;
+    }
+}
+
+document.getElementById('cookie-consent-accept').addEventListener('click', () => {
+    try {
+        localStorage.setItem('vibe_cookie_consent', 'accepted');
+    } catch {
+        setFeedStatus('Não foi possível salvar a preferência de armazenamento neste navegador.', { visible: true });
+    }
+    cookieConsent.hidden = true;
+});
 
 function renderizarMensagensDiretas(messages) {
     directMessagesList.replaceChildren();
@@ -2680,6 +3186,7 @@ async function abrirMensagensDiretas() {
     if (!profileTargetUserId || viewingOwnProfile) return;
 
     const requestId = ++directMessageRequestId;
+    if (directMessagePollTimer) clearInterval(directMessagePollTimer);
     directMessageRecipientId = String(profileTargetUserId);
     directMessageThread = [];
     directMessagesTitle.textContent = `Mensagens com @${directMessageRecipientUsername()}`;
@@ -2707,6 +3214,18 @@ async function abrirMensagensDiretas() {
         ];
         directMessagesStatus.textContent = '';
         renderizarMensagensDiretas(directMessageThread);
+        directMessagePollTimer = window.setInterval(async () => {
+            if (requestId !== directMessageRequestId || !directMessagesModal.classList.contains('active')) return;
+            try {
+                const latest = await apiRequest(`/messages?user_id=${encodeURIComponent(directMessageRecipientId)}`);
+                if (requestId !== directMessageRequestId) return;
+                directMessageThread = latest.data || [];
+                renderizarMensagensDiretas(directMessageThread);
+                void atualizarBadgeNotificacoes();
+            } catch (error) {
+                directMessagesStatus.textContent = error.message || 'Conexão perdida; tentando atualizar mensagens.';
+            }
+        }, 5000);
     } catch (error) {
         if (requestId !== directMessageRequestId) return;
         if (error.status === 401) {
@@ -2726,6 +3245,8 @@ async function abrirMensagensDiretas() {
 
 function fecharMensagensDiretas() {
     directMessageRequestId += 1;
+    if (directMessagePollTimer) clearInterval(directMessagePollTimer);
+    directMessagePollTimer = null;
     directMessagesModal.classList.remove('active');
     directMessagesModal.setAttribute('aria-hidden', 'true');
 }
@@ -2815,7 +3336,7 @@ function renderizarPerfil(data) {
     profileAnalyticsToggle.setAttribute('aria-expanded', 'false');
     profileAnalytics.hidden = !viewingOwnProfile;
     profileFollow.hidden = viewingOwnProfile;
-    profileFollow.textContent = user.is_following ? 'Seguindo' : 'Seguir';
+    profileFollow.textContent = user.is_following ? 'Seguindo' : user.follow_requested ? 'Solicitado' : 'Seguir';
     profileMessageButton.hidden = viewingOwnProfile;
     profileShare.hidden = false;
     profileTitle.textContent = viewingOwnProfile ? 'Meu perfil' : 'Perfil';
@@ -2829,32 +3350,94 @@ function renderizarPerfil(data) {
     document.getElementById('profile-edit-show-liked').checked = Boolean(user.show_liked_videos);
     document.getElementById('profile-edit-following').checked = user.allow_following !== false;
     document.getElementById('profile-edit-comments').checked = user.allow_comments !== false;
+    document.getElementById('profile-comment-policy').value = user.comment_policy || (user.allow_comments ? 'everyone' : 'none');
+    document.getElementById('profile-allow-downloads').checked = user.allow_downloads !== false;
+    document.getElementById('profile-hidden-words').value = (user.hidden_words || []).join(', ');
+    document.getElementById('account-settings').hidden = true;
+    document.getElementById('profile-legal-settings').hidden = !viewingOwnProfile;
+    document.getElementById('profileTabDrafts').hidden = !viewingOwnProfile;
+    document.getElementById('profile-report').hidden = viewingOwnProfile;
+    document.getElementById('profile-block').hidden = viewingOwnProfile;
+    const isGoogleAccount = Boolean(user.has_google || user.google_id);
+    document.getElementById('profile-username').dataset.googleAccount = isGoogleAccount ? 'true' : 'false';
+    const deleteUsernameWrap = document.getElementById('delete-username-confirmation-wrap');
+    const deletePasswordWrap = document.getElementById('delete-account-confirmation')?.closest('label');
+    if (deleteUsernameWrap) deleteUsernameWrap.hidden = !isGoogleAccount;
+    if (deletePasswordWrap) deletePasswordWrap.hidden = isGoogleAccount;
 
+    localDraftObjectUrls.forEach(url => URL.revokeObjectURL(url));
+    localDraftObjectUrls = [];
     profileVideos.replaceChildren();
     if (!data.videos?.length) {
         const empty = document.createElement('p');
         empty.className = 'profile-empty';
-        empty.textContent = profileActiveTab === 'favorites' ? 'Você ainda não salvou vídeos.' : 'Você ainda não publicou vídeos.';
+        empty.textContent = profileActiveTab === 'favorites' ? 'Você ainda não salvou vídeos.'
+            : profileActiveTab === 'drafts' ? 'Você ainda não tem rascunhos neste dispositivo.'
+                : 'Você ainda não publicou vídeos.';
         profileVideos.appendChild(empty);
         return;
     }
 
+    const playableVideos = data.videos.filter(item => !item.localDraft);
     data.videos.forEach(videoData => {
         const card = document.createElement('div');
         card.className = 'profile-video-card';
         if (videoData.pinned_at) card.classList.add('pinned');
         const video = document.createElement('video');
-        video.src = safeMediaUrl(videoData.video_url);
+        if (videoData.localDraft && videoData.file) {
+            video.src = URL.createObjectURL(videoData.file);
+            localDraftObjectUrls.push(video.src);
+            videoData.video_url = video.src;
+        } else {
+            video.src = safeMediaUrl(videoData.video_url);
+        }
         video.poster = safeMediaUrl(videoData.thumbnail_url);
         video.muted = true;
         video.playsInline = true;
         video.preload = 'metadata';
         video.setAttribute('aria-label', videoData.description || 'Vídeo publicado');
-        video.addEventListener('click', () => abrirVisualizadorVideoPerfil(videoData));
+        video.addEventListener('click', () => {
+            if (videoData.localDraft) {
+                abrirVisualizadorVideoPerfil(videoData);
+                return;
+            }
+            const selectedIndex = playableVideos.indexOf(videoData);
+            abrirDetalheDoVideo(playableVideos, Math.max(0, selectedIndex), { preserveOrder: true });
+        });
         card.appendChild(video);
         if (viewingOwnProfile) {
             const actions = document.createElement('div');
             actions.className = 'profile-video-actions';
+            if (videoData.localDraft) {
+                const resume = document.createElement('button');
+                resume.type = 'button';
+                resume.textContent = 'Retomar';
+                resume.addEventListener('click', () => {
+                    const metadata = videoData.metadata || {};
+                    localStorage.setItem(PUBLISH_DRAFT_KEY, JSON.stringify({
+                        description: metadata.description || '',
+                        location: metadata.location || '',
+                        visibility: metadata.visibility || 'public',
+                        allowComments: metadata.allow_comments !== false,
+                        allowReuse: metadata.allow_reuse !== false,
+                        aiGenerated: metadata.is_ai_generated === true,
+                        ageRestricted: metadata.age_restricted === true,
+                        highQuality: metadata.high_quality !== false,
+                    }));
+                    prepararPublicacao(videoData.file);
+                });
+                const removeDraft = document.createElement('button');
+                removeDraft.type = 'button';
+                removeDraft.textContent = 'Excluir';
+                removeDraft.addEventListener('click', async () => {
+                    await deleteLocalVideoDraft(videoData.id);
+                    await abrirPerfil('drafts');
+                });
+                actions.append(resume, removeDraft);
+                card.appendChild(actions);
+                profileVideos.appendChild(card);
+                return;
+            }
             const edit = document.createElement('button');
             edit.type = 'button';
             edit.textContent = 'Editar';
@@ -2948,7 +3531,9 @@ function fecharVisualizadorImagemPerfil() {
 }
 
 function abrirVisualizadorVideoPerfil(videoData) {
-    const source = safeMediaUrl(videoData.video_url || videoData.src);
+    const source = videoData.localDraft
+        ? videoData.video_url
+        : safeMediaUrl(videoData.video_url || videoData.src);
     if (!source) return;
     profileVideoViewerMedia.src = source;
     profileVideoViewer.classList.add('active');
@@ -2981,10 +3566,27 @@ async function abrirPerfil(tab = 'videos', userId = null) {
         button.classList.toggle('active', isActive);
         button.setAttribute('aria-selected', String(isActive));
     });
-    profileVideosTitle.textContent = tab === 'liked' ? 'Vídeos curtidos' : tab === 'favorites' ? 'Vídeos favoritos' : 'Meus vídeos';
+    profileVideosTitle.textContent = tab === 'liked' ? 'Vídeos curtidos'
+        : tab === 'favorites' ? 'Vídeos favoritos'
+            : tab === 'drafts' ? 'Rascunhos' : 'Meus vídeos';
     try {
         const endpoint = viewingOwnProfile ? '/auth/profile' : `/users/${encodeURIComponent(userId)}`;
         const payload = await apiRequest(`${endpoint}?tab=${encodeURIComponent(tab)}`, { includeAuth: Boolean(authToken) });
+        if (viewingOwnProfile && tab === 'drafts') {
+            const drafts = await getLocalVideoDrafts();
+            payload.videos = [
+                ...(payload.videos || []),
+                ...drafts.map(draft => ({
+                    id: draft.id,
+                    localDraft: true,
+                    file: draft.file,
+                    metadata: draft.metadata,
+                    description: draft.metadata?.description || draft.file_name,
+                    created_at: draft.created_at,
+                    status: 'draft',
+                })),
+            ];
+        }
         if (viewingOwnProfile && tab === 'favorites') {
             payload.videos = mergeLocalSavedVideos(payload.videos || []);
         }
@@ -3014,8 +3616,21 @@ async function abrirPerfil(tab = 'videos', userId = null) {
 async function editarVideoPerfil(videoData) {
     const description = window.prompt('Atualize a descrição do vídeo:', videoData.description || '');
     if (description === null) return;
+    const location = window.prompt('Atualize a localização (opcional):', videoData.location || '');
+    if (location === null) return;
+    const visibility = window.prompt('Visibilidade: public, followers ou private', videoData.visibility || 'public');
+    if (visibility === null) return;
+    if (!['public', 'followers', 'private'].includes(visibility.trim())) {
+        profileError.textContent = 'Escolha public, followers ou private para a visibilidade.';
+        profileError.hidden = false;
+        return;
+    }
+    const allowComments = window.confirm('Permitir comentários neste vídeo?');
     try {
-        await apiRequest(`/videos/${videoData.id}`, { method: 'PATCH', body: { description } });
+        await apiRequest(`/videos/${videoData.id}`, {
+            method: 'PATCH',
+            body: { description, location, visibility: visibility.trim(), allow_comments: allowComments },
+        });
         await abrirPerfil(profileActiveTab);
     } catch (error) {
         profileError.textContent = error.message || 'Não foi possível editar o vídeo.';
@@ -3051,11 +3666,11 @@ async function alternarSeguirPerfil() {
         solicitarAutenticacao('Entre para seguir este perfil.');
         return;
     }
-    const following = profileFollow.textContent === 'Seguindo';
+    const following = ['Seguindo', 'Solicitado'].includes(profileFollow.textContent);
     profileFollow.disabled = true;
     try {
         const payload = await apiRequest(`/users/${profileTargetUserId}/follow`, { method: following ? 'DELETE' : 'PUT' });
-        profileFollow.textContent = payload.data.following ? 'Seguindo' : 'Seguir';
+        profileFollow.textContent = payload.data.following ? 'Seguindo' : payload.data.requested ? 'Solicitado' : 'Seguir';
         profileFollowerCount.textContent = formatCount(payload.data.followers_count);
     } catch (error) {
         profileError.textContent = error.message || 'Não foi possível atualizar o perfil.';
@@ -3071,12 +3686,12 @@ async function alternarSeguirNoFeed(button) {
         solicitarAutenticacao('Entre para seguir este usuário.');
         return;
     }
-    const seguindo = button.textContent === 'Seguindo';
+    const seguindo = ['Seguindo', 'Solicitado'].includes(button.textContent);
     button.disabled = true;
     try {
         const payload = await apiRequest(`/users/${button.dataset.userId}/follow`, { method: seguindo ? 'DELETE' : 'PUT' });
         const novoEstado = Boolean(payload.data?.following);
-        button.textContent = novoEstado ? 'Seguindo' : 'Seguir';
+        button.textContent = novoEstado ? 'Seguindo' : payload.data?.requested ? 'Solicitado' : 'Seguir';
         button.setAttribute('aria-label', `${novoEstado ? 'Deixar de seguir' : 'Seguir'} usuário`);
         const video = button.closest('.video-container')?.querySelector('video');
         const item = feedVideos.find(videoData => String(videoData.id) === String(video?.dataset.videoId));
@@ -3251,9 +3866,7 @@ async function abrirDetalhePlaylist(playlistId, playlistName) {
             info.append(description, meta);
             item.append(preview, info);
             item.addEventListener('click', () => {
-                fecharPlaylists();
-                fecharPerfil();
-                abrirFeedDePesquisa(items, index, { preserveOrder: true });
+                abrirDetalheDoVideo(items, index, { preserveOrder: true });
             });
             grid.appendChild(item);
         });
@@ -3293,6 +3906,7 @@ function fecharPerfil() {
     profileModal.setAttribute('aria-hidden', 'true');
     document.getElementById('top').classList.remove('profile-page-active');
     profileForm.hidden = true;
+    document.getElementById('account-settings').hidden = true;
 }
 
 async function abrirNotificacoes(onlyMentions = false) {
@@ -3304,6 +3918,16 @@ async function abrirNotificacoes(onlyMentions = false) {
     document.getElementById('top').classList.add('notifications-page-active');
     notificationsModal.classList.add('active');
     notificationsModal.setAttribute('aria-hidden', 'false');
+    inboxNotificationsTab.classList.add('active');
+    inboxMessagesTab.classList.remove('active');
+    notificationsList.hidden = false;
+    inboxMessagesList.hidden = true;
+    [notificationTabAll, notificationTabMentions, notificationTabHistory].forEach(tab => {
+        if (tab) tab.hidden = false;
+    });
+    if (notificationTabModeration) {
+        notificationTabModeration.hidden = !authenticatedUser || authenticatedUser.is_moderator !== true;
+    }
     notificationsList.innerHTML = '<p class="notifications-empty">Carregando notificações...</p>';
     try {
         const payload = await apiRequest('/notifications');
@@ -3377,7 +4001,7 @@ async function carregarModeracao() {
     try {
         const payload = await apiRequest('/moderation/reports');
         notificationsList.replaceChildren();
-        const reports = payload.data?.data || [];
+        const reports = Array.isArray(payload.data) ? payload.data : payload.data?.data || [];
         if (!reports.length) { notificationsList.innerHTML = '<p class="notifications-empty">Nenhuma denúncia pendente.</p>'; return; }
         reports.forEach(report => {
             const item = document.createElement('article');
@@ -3385,29 +4009,86 @@ async function carregarModeracao() {
             const video = report.video || {};
             const reportedComment = report.comment;
             const description = document.createElement('strong');
-            description.textContent = reportedComment
+            description.textContent = report.target_type === 'user'
+                ? `Conta denunciada: @${report.reported_user?.username || 'indisponível'}`
+                : reportedComment
                 ? `Comentário denunciado: ${reportedComment.body}`
                 : video.description || 'Vídeo sem descrição';
             const details = document.createElement('span');
-            details.textContent = `${reportedComment ? `Vídeo: ${video.description || 'sem descrição'} · ` : ''}Motivo: ${report.reason} · Status: ${report.status}`;
+            details.textContent = `${reportedComment ? `Vídeo: ${video.description || 'sem descrição'} · ` : ''}Motivo: ${report.reason}${report.details ? ` · ${report.details}` : ''} · Status: ${report.status}`;
             item.append(description, details);
-            const resolve = document.createElement('button');
-            resolve.type = 'button'; resolve.textContent = 'Marcar como resolvida';
-            resolve.addEventListener('click', async () => {
-                resolve.disabled = true;
-                try {
-                    await apiRequest(`/moderation/reports/${report.id}`, { method: 'PATCH', body: { status: 'resolved' } });
-                    await carregarModeracao();
-                } catch (error) {
-                    setFeedStatus(error.message || 'Não foi possível atualizar a denúncia.', { visible: true });
-                    resolve.disabled = false;
-                }
-            });
-            item.appendChild(resolve);
+            const addAction = (label, action) => {
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.textContent = label;
+                button.addEventListener('click', async () => {
+                    button.disabled = true;
+                    if (action !== 'ignore' && !window.confirm(`${label}? Esta ação afeta uma conta ou conteúdo.`)) {
+                        button.disabled = false;
+                        return;
+                    }
+                    try {
+                        await apiRequest(`/moderation/reports/${report.id}`, { method: 'PATCH', body: { action } });
+                        await carregarModeracao();
+                    } catch (error) {
+                        setFeedStatus(error.message || 'Não foi possível atualizar a denúncia.', { visible: true });
+                        button.disabled = false;
+                    }
+                });
+                item.appendChild(button);
+            };
+            addAction('Ignorar denúncia', 'ignore');
+            if (report.target_type !== 'user') addAction('Remover conteúdo', 'remove');
+            addAction('Suspender conta', 'suspend');
             notificationsList.appendChild(item);
         });
     } catch (error) { showTextMessage(notificationsList, error.message || 'Não foi possível carregar a moderação.'); }
 }
+
+async function carregarConversas() {
+    inboxMessagesList.replaceChildren();
+    try {
+        const payload = await apiRequest('/messages/conversations');
+        const conversations = payload.data || [];
+        if (!conversations.length) {
+            showTextMessage(inboxMessagesList, 'Suas conversas aparecerão aqui.');
+            return;
+        }
+        conversations.forEach(conversation => {
+            const user = conversation.user;
+            if (!user) return;
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'notification-item conversation-item';
+            button.textContent = `@${user.username} · ${conversation.last_message}${conversation.unread_count ? ` (${conversation.unread_count} não lidas)` : ''}`;
+            button.addEventListener('click', () => {
+                profileTargetUserId = user.id;
+                viewingOwnProfile = false;
+                profileUsername.textContent = `@${user.username}`;
+                void abrirMensagensDiretas();
+            });
+            inboxMessagesList.appendChild(button);
+        });
+    } catch (error) {
+        showTextMessage(inboxMessagesList, error.message || 'Não foi possível carregar as conversas.');
+    }
+}
+
+inboxNotificationsTab.addEventListener('click', () => void abrirNotificacoes());
+inboxMessagesTab.addEventListener('click', () => {
+    if (!authenticatedUser) {
+        solicitarAutenticacao('Entre para ver suas mensagens.');
+        return;
+    }
+    inboxNotificationsTab.classList.remove('active');
+    inboxMessagesTab.classList.add('active');
+    notificationsList.hidden = true;
+    inboxMessagesList.hidden = false;
+    [notificationTabAll, notificationTabMentions, notificationTabHistory, notificationTabModeration].forEach(tab => {
+        if (tab) tab.hidden = true;
+    });
+    void carregarConversas();
+});
 
 function selecionarAbaNotificacoes(tab) {
     [notificationTabAll, notificationTabMentions, notificationTabHistory, notificationTabModeration].forEach(button => button?.classList.toggle('active', button === tab));
@@ -3448,7 +4129,9 @@ function iniciarAtualizacaoNotificacoes() {
     if (notificationPollTimer || !authenticatedUser) return;
     notificationPollTimer = window.setInterval(() => {
         void atualizarBadgeNotificacoes();
-        if (notificationsModal.classList.contains('active') && notificationTabAll?.classList.contains('active')) void abrirNotificacoes();
+        if (notificationsModal.classList.contains('active')
+            && inboxNotificationsTab.classList.contains('active')
+            && notificationTabAll?.classList.contains('active')) void abrirNotificacoes();
     }, 20000);
 }
 
@@ -3479,6 +4162,13 @@ async function salvarPerfil() {
                 show_liked_videos: form.get('show_liked_videos') === 'on',
                 allow_following: form.get('allow_following') === 'on',
                 allow_comments: form.get('allow_comments') === 'on',
+                allow_downloads: document.getElementById('profile-allow-downloads').checked,
+                comment_policy: document.getElementById('profile-comment-policy').value,
+                hidden_words: document.getElementById('profile-hidden-words').value
+                    .split(',')
+                    .map(word => word.trim())
+                    .filter(Boolean)
+                    .slice(0, 100),
             },
         });
         authenticatedUser = { ...authenticatedUser, ...payload.user };
@@ -3490,6 +4180,251 @@ async function salvarPerfil() {
         profileError.hidden = false;
     }
 }
+
+async function exportarDadosConta() {
+    try {
+        const response = await fetch(apiUrl('/auth/account/export'), {
+            headers: { Accept: 'application/json', Authorization: `Bearer ${authToken}` },
+        });
+        if (!response.ok) {
+            const payload = await response.json().catch(() => null);
+            throw new Error(payload?.message || 'Não foi possível exportar seus dados.');
+        }
+        const blob = await response.blob();
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(blob);
+        link.download = 'meus-dados-vibe.json';
+        link.click();
+        URL.revokeObjectURL(link.href);
+    } catch (error) {
+        profileError.textContent = error.message || 'Não foi possível exportar seus dados.';
+        profileError.hidden = false;
+    }
+}
+
+async function atualizarCredenciaisConta() {
+    const body = {
+        current_password: document.getElementById('account-current-password').value,
+    };
+    const email = document.getElementById('account-new-email').value.trim();
+    const password = document.getElementById('account-new-password').value;
+    const confirmation = document.getElementById('account-new-password-confirmation').value;
+    if (email) body.email = email;
+    if (password) {
+        body.password = password;
+        body.password_confirmation = confirmation;
+    }
+    try {
+        const payload = await apiRequest('/auth/account/credentials', { method: 'PATCH', body });
+        if (payload.token) {
+            authToken = payload.token;
+            sessionStorage.setItem('vibe_auth_token', authToken);
+        }
+        document.getElementById('credentials-form').reset();
+        profileError.textContent = payload.message || 'Dados de acesso atualizados.';
+        profileError.hidden = false;
+    } catch (error) {
+        profileError.textContent = error.message || 'Não foi possível atualizar os dados de acesso.';
+        profileError.hidden = false;
+    }
+}
+
+async function excluirConta() {
+    const password = document.getElementById('delete-account-confirmation').value;
+    const username = document.getElementById('delete-username-confirmation').value.trim().replace(/^@/, '');
+    if (!password && !username) {
+        profileError.textContent = 'Informe sua senha ou confirme seu @usuário para continuar.';
+        profileError.hidden = false;
+        return;
+    }
+    if (!window.confirm('Excluir permanentemente sua conta, vídeos e dados? Esta ação não pode ser desfeita.')) return;
+    try {
+        await apiRequest('/auth/account', {
+            method: 'DELETE',
+            body: { password: password || null, username_confirmation: username || null },
+        });
+        try {
+            await removerDadosLocaisDaConta(authenticatedUser?.id);
+        } catch (error) {
+            console.warn('Os dados locais da conta não puderam ser removidos automaticamente.', error);
+        }
+        await sairDaConta();
+    } catch (error) {
+        profileError.textContent = error.message || 'Não foi possível excluir a conta.';
+        profileError.hidden = false;
+    }
+}
+
+async function removerDadosLocaisDaConta(userId) {
+    if (userId === null || userId === undefined) return;
+    const userKey = String(userId);
+    const saved = readSavedVideoStore();
+    delete saved.users[userKey];
+    localStorage.setItem(SAVED_VIDEOS_STORAGE_KEY, JSON.stringify(saved));
+    localStorage.removeItem(`vibe_interest_signals_${userKey}`);
+    localStorage.removeItem(PUBLISH_DRAFT_KEY);
+
+    const messages = readLocalDirectMessages();
+    delete messages.users[userKey];
+    localStorage.setItem(DIRECT_MESSAGES_STORAGE_KEY, JSON.stringify(messages));
+
+    const database = await openVideoDraftDatabase();
+    await new Promise((resolve, reject) => {
+        const transaction = database.transaction('drafts', 'readwrite');
+        const store = transaction.objectStore('drafts');
+        const request = store.getAll();
+        request.onsuccess = () => {
+            request.result.filter(draft => draft.owner_id === userKey).forEach(draft => store.delete(draft.id));
+        };
+        request.onerror = () => reject(request.error || new Error('Falha ao ler rascunhos locais.'));
+        transaction.oncomplete = resolve;
+        transaction.onerror = () => reject(transaction.error || new Error('Falha ao limpar rascunhos locais.'));
+    });
+    database.close();
+}
+
+async function abrirUsuariosBloqueados() {
+    peopleTitle.textContent = 'Usuários bloqueados';
+    peopleList.replaceChildren();
+    try {
+        const payload = await apiRequest('/auth/account/blocked-users');
+        if (!payload.data?.length) {
+            showTextMessage(peopleList, 'Você não bloqueou nenhum usuário.');
+        } else {
+            payload.data.forEach(user => {
+                const row = document.createElement('article');
+                row.className = 'notification-item';
+                const label = document.createElement('span');
+                label.textContent = `${user.name} (@${user.username})`;
+                const unblock = document.createElement('button');
+                unblock.type = 'button';
+                unblock.textContent = 'Desbloquear';
+                unblock.addEventListener('click', async () => {
+                    await apiRequest(`/users/${user.id}/block`, { method: 'DELETE' });
+                    row.remove();
+                    if (!peopleList.children.length) showTextMessage(peopleList, 'Você não bloqueou nenhum usuário.');
+                });
+                row.append(label, unblock);
+                peopleList.appendChild(row);
+            });
+        }
+        peopleModal.classList.add('active');
+        peopleModal.setAttribute('aria-hidden', 'false');
+    } catch (error) {
+        profileError.textContent = error.message || 'Não foi possível carregar os usuários bloqueados.';
+        profileError.hidden = false;
+    }
+}
+
+async function abrirSolicitacoesSeguir() {
+    peopleTitle.textContent = 'Solicitações para seguir';
+    peopleList.replaceChildren();
+    try {
+        const payload = await apiRequest('/auth/account/follow-requests');
+        if (!payload.data?.length) {
+            showTextMessage(peopleList, 'Não há solicitações pendentes.');
+        } else {
+            payload.data.forEach(request => {
+                const row = document.createElement('article');
+                row.className = 'notification-item';
+                const name = document.createElement('span');
+                name.textContent = `${request.name} (@${request.username})`;
+                const accept = document.createElement('button');
+                accept.type = 'button';
+                accept.textContent = 'Aceitar';
+                const reject = document.createElement('button');
+                reject.type = 'button';
+                reject.textContent = 'Recusar';
+                const decide = async accepted => {
+                    accept.disabled = reject.disabled = true;
+                    try {
+                        await apiRequest(`/auth/account/follow-requests/${request.id}`, {
+                            method: 'POST',
+                            body: { accept: accepted },
+                        });
+                        row.remove();
+                        if (!peopleList.children.length) showTextMessage(peopleList, 'Não há solicitações pendentes.');
+                    } catch (error) {
+                        accept.disabled = reject.disabled = false;
+                        profileError.textContent = error.message || 'Não foi possível atualizar a solicitação.';
+                        profileError.hidden = false;
+                    }
+                };
+                accept.addEventListener('click', () => void decide(true));
+                reject.addEventListener('click', () => void decide(false));
+                row.append(name, accept, reject);
+                peopleList.appendChild(row);
+            });
+        }
+        peopleModal.classList.add('active');
+        peopleModal.setAttribute('aria-hidden', 'false');
+    } catch (error) {
+        profileError.textContent = error.message || 'Não foi possível carregar as solicitações.';
+        profileError.hidden = false;
+    }
+}
+
+async function bloquearPerfilAtual() {
+    if (!profileTargetUserId || viewingOwnProfile) return;
+    if (!window.confirm('Bloquear esta pessoa? Isso também removerá o vínculo de seguidor entre vocês.')) return;
+    try {
+        await apiRequest(`/users/${profileTargetUserId}/block`, { method: 'POST' });
+        fecharPerfil();
+        await loadInitialFeed();
+    } catch (error) {
+        profileError.textContent = error.message || 'Não foi possível bloquear este usuário.';
+        profileError.hidden = false;
+    }
+}
+
+function abrirDenuncia(type, id) {
+    if (!authenticatedUser) {
+        solicitarAutenticacao('Entre para enviar uma denúncia.');
+        return;
+    }
+    reportTarget = { type, id: String(id) };
+    reportError.hidden = true;
+    reportForm.reset();
+    reportModal.classList.add('active');
+    reportModal.setAttribute('aria-hidden', 'false');
+}
+
+function fecharDenuncia() {
+    reportTarget = null;
+    reportModal.classList.remove('active');
+    reportModal.setAttribute('aria-hidden', 'true');
+}
+
+document.querySelector('.close-report').addEventListener('click', fecharDenuncia);
+reportModal.addEventListener('click', event => {
+    if (event.target === reportModal) fecharDenuncia();
+});
+reportForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (!reportTarget) return;
+    const { type, id } = reportTarget;
+    const path = type === 'video' ? `/videos/${id}/report`
+        : type === 'comment' ? `/comments/${id}/report`
+            : `/users/${id}/report`;
+    const submit = reportForm.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    try {
+        await apiRequest(path, {
+            method: 'POST',
+            body: {
+                reason: document.getElementById('report-reason').value,
+                details: document.getElementById('report-details').value.trim() || null,
+            },
+        });
+        fecharDenuncia();
+        setFeedStatus('Denúncia enviada para análise.', { visible: true });
+    } catch (error) {
+        reportError.textContent = error.message || 'Não foi possível enviar a denúncia.';
+        reportError.hidden = false;
+    } finally {
+        submit.disabled = false;
+    }
+});
 
 async function enviarImagemPerfil(file) {
     if (!file || !viewingOwnProfile) return;
@@ -3758,6 +4693,7 @@ function registrarSinalVideo(video, weight = 1) {
 function definirModoAutenticacao(mode) {
     authMode = mode;
     const isRegistering = authMode === 'register';
+    authForm.classList.remove('legal-setup-mode');
     authForm.classList.toggle('register-mode', isRegistering);
     authTitle.textContent = isRegistering ? 'Criar conta' : 'Entrar no Vibe';
     authSubmit.textContent = isRegistering ? 'Criar conta' : 'Entrar';
@@ -3766,7 +4702,14 @@ function definirModoAutenticacao(mode) {
     document.getElementById('auth-name').required = isRegistering;
     document.getElementById('auth-username').required = isRegistering;
     document.getElementById('auth-password-confirmation').required = isRegistering;
+    authBirthDate.required = isRegistering;
+    authTermsAccepted.required = isRegistering;
     document.getElementById('auth-password').autocomplete = isRegistering ? 'new-password' : 'current-password';
+    ['auth-email', 'auth-password', 'auth-name', 'auth-username', 'auth-password-confirmation'].forEach(id => {
+        document.getElementById(id).disabled = false;
+    });
+    authGoogleBtn.hidden = false;
+    authToggle.hidden = false;
     setAuthError();
 }
 
@@ -3788,15 +4731,53 @@ async function solicitarRedefinicaoSenha() {
     }
 }
 
-function abrirAutenticacao() {
-    atualizarInterfaceAutenticacao();
-    if (!authenticatedUser) definirModoAutenticacao(authMode);
-    authModal.classList.add('active');
-    authModal.setAttribute('aria-hidden', 'false');
-    if (!authenticatedUser) document.getElementById('auth-email').focus();
+async function concluirRedefinicaoSenhaUrl(token, email) {
+    const password = window.prompt(`Nova senha para ${email} (mínimo de 8 caracteres):`);
+    if (!password) return;
+    const confirmation = window.prompt('Confirme a nova senha:');
+    if (confirmation === null) return;
+    try {
+        const payload = await apiRequest('/auth/reset-password', {
+            method: 'POST',
+            body: {
+                token,
+                email,
+                password,
+                password_confirmation: confirmation,
+            },
+            includeAuth: false,
+        });
+        setFeedStatus(payload.message || 'Senha redefinida com sucesso.', { visible: true });
+        abrirAutenticacao();
+    } catch (error) {
+        setFeedStatus(error.message || 'Não foi possível redefinir a senha.', { visible: true });
+    }
 }
 
-function fecharAutenticacao() {
+function abrirAutenticacao() {
+    atualizarInterfaceAutenticacao();
+    if (!authenticatedUser && !legalSetupPending) definirModoAutenticacao(authMode);
+    authModal.classList.add('active');
+    authModal.setAttribute('aria-hidden', 'false');
+    if (legalSetupPending) {
+        authBirthDate.focus();
+    } else if (!authenticatedUser) {
+        document.getElementById('auth-email').focus();
+    }
+}
+
+function fecharAutenticacao(cancelLegalSetup = false) {
+    if (legalSetupPending) {
+        if (!cancelLegalSetup) return;
+        legalSetupPending = false;
+        googleSetupToken = null;
+        if (authToken) {
+            limparSessao();
+        } else {
+            welcomeGate.hidden = false;
+        }
+        definirModoAutenticacao('login');
+    }
     authModal.classList.remove('active');
     authModal.setAttribute('aria-hidden', 'true');
     setAuthError();
@@ -3807,12 +4788,30 @@ function alternarModoAutenticacao() {
 }
 
 async function enviarAutenticacao() {
+    if (legalSetupPending) {
+        authSubmit.disabled = true;
+        try {
+            await completeLegalSetup(googleSetupToken);
+        } catch (error) {
+            setAuthError(error.message);
+        } finally {
+            authSubmit.disabled = false;
+        }
+        return;
+    }
+
     const credentials = window.VibeAuthForm.readCredentials(authForm, authMode);
 
     authSubmit.disabled = true;
     setAuthError();
 
     try {
+        if (authMode === 'register' && !ageAtLeast14(credentials.birth_date)) {
+            throw new Error('O uso do Vibe é permitido apenas para maiores de 14 anos.');
+        }
+        if (authMode === 'register' && !credentials.terms_accepted) {
+            throw new Error('É necessário aceitar os documentos legais para criar a conta.');
+        }
         const payload = await apiRequest(`/auth/${authMode === 'register' ? 'register' : 'login'}`, {
             method: 'POST',
             body: credentials,
@@ -3822,6 +4821,10 @@ async function enviarAutenticacao() {
         authToken = payload.token;
         authenticatedUser = payload.user;
         sessionStorage.setItem('vibe_auth_token', authToken);
+        if (payload.legal_setup_required) {
+            showLegalSetup();
+            return;
+        }
         if (authMode === 'register' && payload.email_verification_required) {
             setFeedStatus('Conta criada! Enviamos um link para confirmar seu e-mail.', { visible: true });
         }
@@ -3839,6 +4842,10 @@ async function enviarAutenticacao() {
     }
 }
 
+function iniciarGoogleAuth() {
+    window.location.href = apiUrl('/auth/google/redirect');
+}
+
 function limparSessao() {
     authToken = null;
     authenticatedUser = null;
@@ -3851,6 +4858,27 @@ function limparSessao() {
 
 async function restaurarSessao() {
     const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.has('reset_token') && urlParams.has('reset_email')) {
+        const resetToken = urlParams.get('reset_token');
+        const resetEmail = urlParams.get('reset_email');
+        urlParams.delete('reset_token');
+        urlParams.delete('reset_email');
+        const newSearch = urlParams.toString();
+        const cleanUrl = window.location.pathname + (newSearch ? `?${newSearch}` : '') + window.location.hash;
+        window.history.replaceState({}, document.title, cleanUrl);
+        await concluirRedefinicaoSenhaUrl(resetToken, resetEmail);
+    }
+    if (urlParams.has('google_setup_token')) {
+        googleSetupToken = urlParams.get('google_setup_token');
+        urlParams.delete('google_setup_token');
+        const newSearch = urlParams.toString();
+        const cleanUrl = window.location.pathname + (newSearch ? `?${newSearch}` : '') + window.location.hash;
+        window.history.replaceState({}, document.title, cleanUrl);
+        atualizarInterfaceAutenticacao();
+        welcomeGate.hidden = true;
+        showLegalSetup();
+        return;
+    }
     if (urlParams.has('google_token')) {
         authToken = urlParams.get('google_token');
         sessionStorage.setItem('vibe_auth_token', authToken);
@@ -3877,7 +4905,11 @@ async function restaurarSessao() {
     try {
         authenticatedUser = await apiRequest('/auth/me');
         welcomeGate.hidden = true;
-        iniciarAtualizacaoNotificacoes();
+        if (!authenticatedUser.birth_date || !authenticatedUser.terms_accepted_at) {
+            showLegalSetup();
+        } else {
+            iniciarAtualizacaoNotificacoes();
+        }
     } catch {
         limparSessao();
         welcomeGate.hidden = false;
@@ -3950,6 +4982,8 @@ function updateCommentsCounter(videoElement, count) {
 function updateCommentsTitle() {
     const count = commentsData.length;
     commentsTitle.textContent = `Comentários (${count})`;
+    const detailCommentsTab = videoDetailOverlay.querySelector('[data-detail-tab="comments"]');
+    if (detailCommentsTab) detailCommentsTab.textContent = `Comentários (${formatCount(count)})`;
 }
 
 async function carregarComentarios(videoId, requestId) {
@@ -4143,6 +5177,23 @@ function fecharOpcoesVideo() {
     optionsVideo = null;
 }
 
+async function copiarTexto(text) {
+    if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+    }
+    const input = document.createElement('textarea');
+    input.value = text;
+    input.setAttribute('readonly', '');
+    input.style.position = 'fixed';
+    input.style.opacity = '0';
+    document.body.appendChild(input);
+    input.select();
+    const copied = document.execCommand('copy');
+    input.remove();
+    if (!copied) throw new Error('A cópia não está disponível neste navegador.');
+}
+
 async function executarOpcaoVideo(option) {
     const video = optionsVideo;
     if (!video) return;
@@ -4157,6 +5208,12 @@ async function executarOpcaoVideo(option) {
             return;
         }
     } else if (option === 'download') {
+        const videoInfo = feedVideos.find(item => String(item.id) === String(video.dataset.videoId));
+        if (videoInfo?.allowDownloads === false) {
+            setFeedStatus('O criador desativou o download deste vídeo.', { visible: true });
+            fecharOpcoesVideo();
+            return;
+        }
         const source = video.currentSrc || video.src;
         if (!source) return;
         const downloadUrl = source.includes('res.cloudinary.com')
@@ -4171,8 +5228,15 @@ async function executarOpcaoVideo(option) {
         link.remove();
         setFeedStatus('Download iniciado.');
     } else if (option === 'copy') {
-        await navigator.clipboard?.writeText(video.src);
-        setFeedStatus('Link do vídeo copiado.');
+        const shareUrl = video.dataset.isDemo === 'true'
+            ? video.src
+            : new URL(`/share/videos/${video.dataset.videoId}`, API_BASE_URL).toString();
+        try {
+            await copiarTexto(shareUrl);
+            setFeedStatus('Link do vídeo copiado.');
+        } catch {
+            setFeedStatus('Não foi possível copiar o link neste navegador.', { visible: true });
+        }
     } else if (option === 'hide' || option === 'user') {
         const card = video.closest('.video-container');
         const authorId = video.closest('.video-container')?.querySelector('.video-follow')?.dataset.userId;
@@ -4197,16 +5261,10 @@ async function executarOpcaoVideo(option) {
             setFeedStatus(error.message || 'Não foi possível ocultar o vídeo.', { visible: true });
         }
     } else if (option === 'report') {
-        try {
-            if (authenticatedUser && !video.dataset.isDemo) {
-                await apiRequest(`/videos/${video.dataset.videoId}/report`, { method: 'POST', body: { reason: 'other' } });
-            } else if (!authenticatedUser) {
-                solicitarAutenticacao('Entre para denunciar um vídeo.');
-                return;
-            }
-            setFeedStatus('Denúncia enviada para análise.');
-        } catch (error) {
-            setFeedStatus(error.message || 'Não foi possível enviar a denúncia.', { visible: true });
+        if (video.dataset.isDemo === 'true') {
+            setFeedStatus('Não é possível denunciar vídeos de demonstração.', { visible: true });
+        } else {
+            abrirDenuncia('video', video.dataset.videoId);
         }
     }
     fecharOpcoesVideo();
@@ -4648,12 +5706,15 @@ async function publicarVideo(file, metadata = {}) {
 }
 
 async function compartilharVideo(video) {
+    const shareUrl = video.dataset.isDemo === 'true'
+        ? video.src
+        : new URL(`/share/videos/${video.dataset.videoId}`, API_BASE_URL).toString();
     try {
         if (navigator.share) {
-            await navigator.share({ title: 'Vídeo', url: video.src });
+            await navigator.share({ title: 'Vídeo no Vibe', url: shareUrl });
         } else {
-            await navigator.clipboard.writeText(video.src);
-            alert('Link copiado para a área de transferência');
+            await copiarTexto(shareUrl);
+            setFeedStatus('Link do vídeo copiado.');
         }
     } catch (error) {
         if (error?.name === 'AbortError') return;
@@ -4702,6 +5763,7 @@ window.setupCommentDrag({
 });
 
 async function iniciarAplicacao() {
+    mostrarBannerCookies();
     await restaurarSessao();
     await initVideos();
     abrirEscolhaInteresses();

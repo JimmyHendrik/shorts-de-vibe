@@ -228,6 +228,7 @@ class VideoController extends Controller
             'cloudinary_public_id' => [$isCreating ? 'required' : 'sometimes', 'string', 'max:255', $cloudinaryPublicIdRule],
             'duration_seconds' => ['nullable', 'integer', 'min:1', 'max:36000'],
             'visibility' => ['sometimes', Rule::in(['public', 'followers', 'private'])],
+            'status' => ['sometimes', Rule::in(['published', 'draft'])],
             'allow_comments' => ['sometimes', 'boolean'],
             'scheduled_at' => ['nullable', 'date', 'after_or_equal:'.now()->subMinutes(10)->toDateTimeString()],
             'allow_reuse' => ['sometimes', 'boolean'],

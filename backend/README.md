@@ -21,6 +21,14 @@ Laravel is a web application framework with expressive, elegant syntax. We belie
 
 Laravel is accessible, powerful, and provides tools required for large, robust applications.
 
+## Conformidade e recursos sociais do Vibe
+
+As alterações de idade mínima, consentimento, privacidade e recursos sociais são aplicadas pela migração `2026_12_03_000001_add_legal_privacy_and_social_features.php`. Em instalações existentes, faça backup e execute `php artisan migrate --force`. O script SQL aditivo equivalente está em `database/legal_social_compliance.sql`.
+
+Configure `VIBE_PRIVACY_CONTACT` com o e-mail real do encarregado/DPO e `VIBE_MODERATOR_EMAILS` ou a coluna `users.is_admin` para acesso à moderação. Cadastros e contas Google incompletas precisam informar data de nascimento e aceitar os documentos antes de acessar ações autenticadas. As mensagens privadas são entregues por polling leve; rascunhos que ainda não foram enviados ficam no IndexedDB do dispositivo do usuário.
+
+Para compatibilidade com a coluna legada `users.allow_comments` (boolean), a escolha granular Todos/Seguidores/Ninguém fica na nova coluna `users.comment_policy`.
+
 ## Learning Laravel
 
 Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.

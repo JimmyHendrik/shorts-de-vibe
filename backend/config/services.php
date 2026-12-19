@@ -54,6 +54,7 @@ return [
 
     'vibe' => [
         'frontend_url' => env('VIBE_FRONTEND_URL', 'http://localhost:5500'),
+        'privacy_contact' => env('VIBE_PRIVACY_CONTACT', 'privacidade@vibe.app'),
         'moderator_emails' => array_values(array_filter(array_map(
             fn (string $email) => strtolower(trim($email)),
             explode(',', (string) env('VIBE_MODERATOR_EMAILS', '')),

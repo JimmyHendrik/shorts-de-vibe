@@ -27,6 +27,8 @@ class VideoResource extends JsonResource
             'visibility' => $this->visibility,
             'pinned_at' => $this->pinned_at,
             'allow_comments' => $this->allow_comments,
+            'allow_downloads' => (bool) ($this->user?->allow_downloads ?? true),
+            'status' => $this->status ?? 'published',
             'scheduled_at' => $this->scheduled_at,
             'allow_reuse' => (bool) $this->allow_reuse,
             'is_ai_generated' => (bool) $this->is_ai_generated,

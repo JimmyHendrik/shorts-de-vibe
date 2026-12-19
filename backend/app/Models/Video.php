@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Facades\DB;
 
 #[Fillable([
     'description',
@@ -24,6 +25,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
     'high_quality',
     'shares_count',
     'pinned_at',
+    'status',
 ])]
 class Video extends Model
 {
@@ -45,9 +47,17 @@ class Video extends Model
 
     public function scopeVisibleTo(Builder $query, ?User $viewer): Builder
     {
-        return $query->where(function (Builder $query) use ($viewer): void {
+        return $query->where('videos.status', 'published')->where(function (Builder $query) use ($viewer): void {
             $query->where(function (Builder $query) use ($viewer): void {
-                $query->whereHas('user', fn (Builder $users) => $users->where('is_private', false))
+                $query->whereHas('user', function (Builder $users) use ($viewer): void {
+                    $users->where('is_private', false);
+                    if ($viewer) {
+                        $users->orWhere(function (Builder $private) use ($viewer): void {
+                            $private->where('is_private', true)
+                                ->whereIn('users.id', $viewer->following()->select('users.id'));
+                        });
+                    }
+                })
                     ->where(function (Builder $query) use ($viewer): void {
                         $query->where('videos.visibility', 'public');
 
@@ -70,6 +80,11 @@ class Video extends Model
             if ($viewer) {
                 $query->orWhere('videos.user_id', $viewer->id);
             }
+        })->when($viewer, function (Builder $query) use ($viewer): void {
+            $query->whereNotIn('videos.user_id', function ($blocked) use ($viewer): void {
+                $blocked->select('blocked_id')->from('user_blocks')->where('blocker_id', $viewer->id)
+                    ->union(DB::table('user_blocks')->select('blocker_id')->where('blocked_id', $viewer->id));
+            });
         });
     }
 
@@ -78,12 +93,19 @@ class Video extends Model
         if ($viewer && (int) $this->user_id === (int) $viewer->id) {
             return true;
         }
-
-        if ($this->user?->is_private) {
+        if ($viewer && DB::table('user_blocks')->where(function ($query) use ($viewer): void {
+            $query->where('blocker_id', $viewer->id)->where('blocked_id', $this->user_id);
+        })->orWhere(function ($query) use ($viewer): void {
+            $query->where('blocker_id', $this->user_id)->where('blocked_id', $viewer->id);
+        })->exists()) {
             return false;
         }
 
-        if ($this->scheduled_at?->isFuture()) {
+        if ($this->user?->is_private && (! $viewer || ! $viewer->following()->whereKey($this->user_id)->exists())) {
+            return false;
+        }
+
+        if (($this->status ?? 'published') !== 'published' || $this->scheduled_at?->isFuture()) {
             return false;
         }
 

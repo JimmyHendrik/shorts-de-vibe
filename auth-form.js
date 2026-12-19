@@ -11,6 +11,8 @@ window.VibeAuthForm = {
             credentials.name = String(values.get('name') || '').trim();
             credentials.username = String(values.get('username') || '').trim();
             credentials.password_confirmation = String(values.get('password_confirmation') || '');
+            credentials.birth_date = String(values.get('birth_date') || '');
+            credentials.terms_accepted = values.get('terms_accepted') === 'on';
         }
 
         return credentials;
