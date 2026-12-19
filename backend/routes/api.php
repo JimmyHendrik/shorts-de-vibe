@@ -32,13 +32,17 @@ Route::prefix('auth')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
         Route::post('/logout', [AuthController::class, 'logout']);
         Route::post('/email/verification-notification', [AuthController::class, 'sendVerification'])->middleware('throttle:auth-verification');
+        // Direitos do titular (exportar/excluir) ficam fora do gate
+        // verified/legal.completed: conta incompleta, não verificada ou
+        // suspensa também precisa conseguir exportar e excluir os dados.
+        Route::get('/account/export', [AccountController::class, 'export'])->middleware('throttle:account-sensitive');
+        Route::post('/account/deletion-code', [AccountController::class, 'requestDeletionCode'])->middleware('throttle:account-sensitive');
+        Route::delete('/account', [AccountController::class, 'destroy'])->middleware('throttle:account-sensitive');
         Route::middleware(['verified', 'legal.completed'])->group(function () {
             Route::get('/profile', [ProfileController::class, 'show']);
             Route::patch('/profile', [ProfileController::class, 'update']);
             Route::post('/profile/image', [ProfileController::class, 'uploadImage'])->middleware('throttle:uploads');
-            Route::get('/account/export', [AccountController::class, 'export']);
-            Route::patch('/account/credentials', [AccountController::class, 'updateCredentials']);
-            Route::delete('/account', [AccountController::class, 'destroy']);
+            Route::patch('/account/credentials', [AccountController::class, 'updateCredentials'])->middleware('throttle:account-sensitive');
             Route::get('/account/blocked-users', [AccountController::class, 'blockedUsers']);
             Route::get('/account/follow-requests', [AccountController::class, 'followRequests']);
             Route::post('/account/follow-requests/{followRequest}', [AccountController::class, 'decideFollowRequest']);

@@ -46,6 +46,16 @@ class AppServiceProvider extends ServiceProvider
             ];
         });
         RateLimiter::for('auth-verification', fn (Request $request) => Limit::perHour(3)->by((string) $request->user()->getAuthIdentifier()));
+        // Rotas de conta sensíveis (exportar, credenciais, código de
+        // exclusão e excluir): freio contra chute de senha/código.
+        RateLimiter::for('account-sensitive', function (Request $request): array {
+            $userId = (string) ($request->user()?->getAuthIdentifier() ?? $request->ip());
+
+            return [
+                Limit::perMinute(5)->by('account-minute:'.$userId),
+                Limit::perHour(30)->by('account-hour:'.$userId),
+            ];
+        });
         RateLimiter::for('uploads', function (Request $request): array {
             $userId = (string) ($request->user()?->getAuthIdentifier() ?? $request->ip());
 

@@ -2194,6 +2194,7 @@ document.getElementById('credentials-form').addEventListener('submit', event => 
     void atualizarCredenciaisConta();
 });
 document.getElementById('delete-account').addEventListener('click', () => void excluirConta());
+document.getElementById('request-deletion-code').addEventListener('click', () => void solicitarCodigoExclusaoConta());
 document.getElementById('profile-report').addEventListener('click', () => {
     if (profileTargetUserId) abrirDenuncia('user', profileTargetUserId);
 });
@@ -3360,10 +3361,10 @@ function renderizarPerfil(data) {
     document.getElementById('profile-block').hidden = viewingOwnProfile;
     const isGoogleAccount = Boolean(user.has_google || user.google_id);
     document.getElementById('profile-username').dataset.googleAccount = isGoogleAccount ? 'true' : 'false';
-    const deleteUsernameWrap = document.getElementById('delete-username-confirmation-wrap');
-    const deletePasswordWrap = document.getElementById('delete-account-confirmation')?.closest('label');
-    if (deleteUsernameWrap) deleteUsernameWrap.hidden = !isGoogleAccount;
-    if (deletePasswordWrap) deletePasswordWrap.hidden = isGoogleAccount;
+    const deleteCodeWrap = document.getElementById('delete-code-confirmation-wrap');
+    const requestDeletionCodeButton = document.getElementById('request-deletion-code');
+    if (deleteCodeWrap) deleteCodeWrap.hidden = !isGoogleAccount;
+    if (requestDeletionCodeButton) requestDeletionCodeButton.hidden = !isGoogleAccount;
 
     localDraftObjectUrls.forEach(url => URL.revokeObjectURL(url));
     localDraftObjectUrls = [];
@@ -4229,11 +4230,23 @@ async function atualizarCredenciaisConta() {
     }
 }
 
+async function solicitarCodigoExclusaoConta() {
+    try {
+        const payload = await apiRequest('/auth/account/deletion-code', { method: 'POST' });
+        profileError.textContent = payload.message || 'Enviamos um código de confirmação para o e-mail da sua conta.';
+        profileError.hidden = false;
+        document.getElementById('delete-code-confirmation').focus();
+    } catch (error) {
+        profileError.textContent = error.message || 'Não foi possível enviar o código de confirmação.';
+        profileError.hidden = false;
+    }
+}
+
 async function excluirConta() {
     const password = document.getElementById('delete-account-confirmation').value;
-    const username = document.getElementById('delete-username-confirmation').value.trim().replace(/^@/, '');
-    if (!password && !username) {
-        profileError.textContent = 'Informe sua senha ou confirme seu @usuário para continuar.';
+    const deletionCode = document.getElementById('delete-code-confirmation').value.trim();
+    if (!password && !deletionCode) {
+        profileError.textContent = 'Informe sua senha ou o código de confirmação enviado ao seu e-mail para continuar.';
         profileError.hidden = false;
         return;
     }
@@ -4241,7 +4254,7 @@ async function excluirConta() {
     try {
         await apiRequest('/auth/account', {
             method: 'DELETE',
-            body: { password: password || null, username_confirmation: username || null },
+            body: { password: password || null, deletion_code: deletionCode || null },
         });
         try {
             await removerDadosLocaisDaConta(authenticatedUser?.id);
