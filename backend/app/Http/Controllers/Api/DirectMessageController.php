@@ -13,7 +13,10 @@ class DirectMessageController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $data = $request->validate(['user_id' => ['required', 'integer', 'exists:users,id']]);
+        $data = $request->validate([
+            'user_id' => ['required', 'integer', 'exists:users,id'],
+            'before_id' => ['nullable', 'integer', 'min:1'],
+        ]);
         $viewer = $request->user();
         $other = User::findOrFail($data['user_id']);
         $this->ensureAllowed($viewer, $other);
@@ -24,17 +27,31 @@ class DirectMessageController extends Controller
             ->whereNull('read_at')
             ->update(['read_at' => now()]);
 
+        // Busca as mensagens mais recentes (antes era oldest()->limit(200),
+        // e conversa com mais de 200 mensagens nunca mostrava as novas).
+        // `before_id` é o cursor para carregar mensagens mais antigas.
         $messages = DirectMessage::query()
             ->where(function ($query) use ($viewer, $other): void {
-                $query->where('sender_id', $viewer->id)->where('receiver_id', $other->id);
+                $query->where(function ($query) use ($viewer, $other): void {
+                    $query->where('sender_id', $viewer->id)->where('receiver_id', $other->id);
+                })->orWhere(function ($query) use ($viewer, $other): void {
+                    $query->where('sender_id', $other->id)->where('receiver_id', $viewer->id);
+                });
             })
-            ->orWhere(function ($query) use ($viewer, $other): void {
-                $query->where('sender_id', $other->id)->where('receiver_id', $viewer->id);
-            })
+            ->when(! empty($data['before_id']), fn ($query) => $query->where('id', '<', $data['before_id']))
             ->with(['sender:id,username,name,avatar_url'])
-            ->oldest()->limit(200)->get();
+            ->latest('id')->limit(201)->get();
 
-        return response()->json(['data' => $messages]);
+        $hasMore = $messages->count() > 200;
+        $messages = $messages->take(200)->reverse()->values();
+
+        return response()->json([
+            'data' => $messages,
+            'meta' => [
+                'has_more' => $hasMore,
+                'oldest_id' => $messages->first()?->id,
+            ],
+        ]);
     }
 
     public function conversations(Request $request): JsonResponse
@@ -91,6 +108,20 @@ class DirectMessageController extends Controller
             $query->where('blocker_id', $other->id)->where('blocked_id', $viewer->id);
         })->exists();
         abort_if($blocked, 404, 'Conversa indisponível.');
-        abort_if($other->is_private && ! $viewer->following()->whereKey($other->id)->exists(), 404, 'Conversa indisponível.');
+        if (! $other->is_private || $viewer->following()->whereKey($other->id)->exists()) {
+            return;
+        }
+        // Conta privada que iniciou a conversa abriu o canal: quem recebeu
+        // pode ler e responder mesmo sem segui-la. Sem conversa existente,
+        // continua valendo a regra de só seguidor falar com conta privada.
+        $conversationExists = DirectMessage::query()
+            ->where(function ($query) use ($viewer, $other): void {
+                $query->where('sender_id', $viewer->id)->where('receiver_id', $other->id);
+            })
+            ->orWhere(function ($query) use ($viewer, $other): void {
+                $query->where('sender_id', $other->id)->where('receiver_id', $viewer->id);
+            })
+            ->exists();
+        abort_unless($conversationExists, 404, 'Conversa indisponível.');
     }
 }

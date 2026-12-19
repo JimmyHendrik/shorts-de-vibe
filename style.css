@@ -3061,8 +3061,10 @@ body.video-detail-open .auth-modal.active { z-index: 1400; }
     }
 }
 
+/* Sem display aqui: quem mostra é register-mode/legal-setup-mode acima;
+   display:flex na base vencia o display:none do register-only e o
+   checkbox de termos aparecia na tela de login. */
 .auth-consent {
-    display: flex;
     align-items: flex-start;
     gap: 9px;
     color: var(--color-text-light);
