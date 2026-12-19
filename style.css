@@ -1632,6 +1632,42 @@ button.sidebar-icon:focus-visible,
     opacity: 1;
 }
 
+/* Segurar a lateral do vídeo acelera para 2x (ver configurarVideo). */
+.video-container > video {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-user-drag: none;
+}
+
+.speed-indicator {
+    position: absolute;
+    top: 18px;
+    left: 50%;
+    transform: translateX(-50%) scale(.9);
+    z-index: 7;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(18, 18, 24, .82);
+    color: var(--color-white);
+    font-size: 15px;
+    font-weight: 800;
+    letter-spacing: .04em;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity .15s ease, transform .15s ease, background-color .15s ease;
+}
+
+.speed-indicator.active {
+    opacity: 1;
+    transform: translateX(-50%) scale(1);
+}
+
+.speed-indicator.is-locked {
+    background: var(--color-cyan);
+    color: #0b0b10;
+}
+
 .progress-bar {
     position: absolute;
     left: 2px;
