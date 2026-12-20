@@ -7,6 +7,7 @@ use App\Http\Resources\VideoResource;
 use App\Models\User;
 use App\Models\Video;
 use App\Models\VideoView;
+use App\Support\LikePattern;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -55,11 +56,12 @@ class VideoController extends Controller
                 });
             })
             ->when($search !== '', function ($query) use ($search) {
-                $query->where(function ($query) use ($search) {
-                    $query->where('description', 'like', "%{$search}%")
-                        ->orWhereHas('user', function ($query) use ($search) {
-                            $query->where('username', 'like', "%{$search}%")
-                                ->orWhere('name', 'like', "%{$search}%");
+                $pattern = LikePattern::contains($search);
+                $query->where(function ($query) use ($pattern) {
+                    $query->whereRaw("description like ? escape '!'", [$pattern])
+                        ->orWhereHas('user', function ($query) use ($pattern) {
+                            $query->whereRaw("username like ? escape '!'", [$pattern])
+                                ->orWhereRaw("name like ? escape '!'", [$pattern]);
                         });
                 });
             })
@@ -79,7 +81,7 @@ class VideoController extends Controller
                 }
 
                 foreach ($interestTerms as $interest) {
-                    $query->orderByRaw('CASE WHEN videos.description LIKE ? THEN 10 ELSE 0 END DESC', ["%{$interest}%"]);
+                    $query->orderByRaw("CASE WHEN videos.description LIKE ? ESCAPE '!' THEN 10 ELSE 0 END DESC", [LikePattern::contains($interest)]);
                 }
 
                 $query->orderByDesc('likes_count')->latest();

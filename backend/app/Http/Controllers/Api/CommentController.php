@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use App\Models\Notification;
 use App\Models\User;
+use App\Support\LikePattern;
 use Illuminate\Validation\ValidationException;
 
 class CommentController extends Controller
@@ -20,8 +21,7 @@ class CommentController extends Controller
     public function index(Request $request, Video $video): AnonymousResourceCollection
     {
         $this->ensureVideoVisibleTo($request, $video);
-        $policy = $video->user->comment_policy ?? ($video->user->allow_comments ? 'everyone' : 'none');
-        abort_unless($video->allow_comments && $policy !== 'none', 403, 'Comentários estão desativados para este vídeo.');
+        $this->ensureCommentsReadable($video);
 
         $perPage = min(max($request->integer('per_page', 20), 1), 50);
         $comments = $video->comments()
@@ -32,13 +32,9 @@ class CommentController extends Controller
                         ->union(DB::table('user_blocks')->select('blocker_id')->where('blocked_id', $viewer->id));
                 }));
             })
-            ->when($video->user->hidden_words, function ($query) use ($video): void {
-                foreach ($video->user->hidden_words as $word) {
-                    $query->where('body', 'not like', '%'.$word.'%');
-                }
-            })
+            ->when($video->user->hidden_words, fn ($query) => $this->excludeHiddenWords($query, $video->user->hidden_words))
             ->with('user')
-            ->withCount('replies')
+            ->withCount(['replies' => fn ($query) => $this->excludeHiddenWords($query, $video->user->hidden_words)])
             ->orderByDesc('pinned_at')
             ->latest()
             ->cursorPaginate($perPage);
@@ -50,14 +46,14 @@ class CommentController extends Controller
     {
         $comment->load('video');
         $this->ensureVideoVisibleTo($request, $comment->video);
+        // Mesma regra da listagem principal: policy 'none' (ou comentários
+        // desligados no vídeo) fecha também as respostas. 'followers' só
+        // restringe quem escreve, não quem lê.
+        $this->ensureCommentsReadable($comment->video);
 
         return CommentResource::collection(
             $comment->replies()
-                ->when($comment->video->user->hidden_words, function ($query) use ($comment): void {
-                    foreach ($comment->video->user->hidden_words as $word) {
-                        $query->where('body', 'not like', '%'.$word.'%');
-                    }
-                })
+                ->when($comment->video->user->hidden_words, fn ($query) => $this->excludeHiddenWords($query, $comment->video->user->hidden_words))
                 ->whereDoesntHave('user', function ($query) use ($request): void {
                     $viewerId = $request->user('sanctum')?->id;
                     if ($viewerId) {
@@ -77,9 +73,13 @@ class CommentController extends Controller
     {
         $this->ensureVideoVisibleTo($request, $video);
         $creator = $video->user;
-        $policy = $creator->comment_policy ?? ($creator->allow_comments ? 'everyone' : 'none');
+        $policy = $this->commentPolicy($creator);
+        // 'none' (ou comentários desligados no vídeo) vale para todos,
+        // inclusive o criador: como a leitura também fecha nesse caso, um
+        // comentário do dono nasceria invisível. Já em 'followers' o
+        // criador sempre pode comentar no próprio vídeo.
         abort_unless($video->allow_comments && $policy !== 'none', 403, 'Comentários estão desativados para este vídeo.');
-        if ($policy === 'followers') {
+        if ($policy === 'followers' && $request->user()->id !== $creator->id) {
             abort_unless($request->user()->following()->whereKey($creator->id)->exists(), 403, 'Somente seguidores podem comentar neste perfil.');
         }
 
@@ -104,12 +104,19 @@ class CommentController extends Controller
         $comment->user()->associate($request->user());
         $video->comments()->save($comment);
 
-        if ($video->user_id !== $request->user()->id) {
+        // Comentário que cai nas hidden_words do criador fica invisível na
+        // listagem; notificar (criador ou mencionados) só apontaria para um
+        // comentário que ninguém consegue ver.
+        $isHidden = $this->matchesHiddenWords($comment->body, $creator->hidden_words);
+
+        if (! $isHidden && $video->user_id !== $request->user()->id) {
             Notification::create(['user_id' => $video->user_id, 'actor_id' => $request->user()->id, 'video_id' => $video->id, 'type' => $comment->parent_id ? 'reply' : 'comment']);
         }
 
         preg_match_all('/(?<![\p{L}\p{N}_])@([A-Za-z0-9_]+)/u', $comment->body, $matches);
-        $mentionedUsers = User::whereIn('username', array_unique($matches[1] ?? []))->get();
+        $mentionedUsers = $isHidden
+            ? collect()
+            : User::whereIn('username', array_unique($matches[1] ?? []))->get();
         foreach ($mentionedUsers as $mentionedUser) {
             if ($mentionedUser->id === $request->user()->id || $mentionedUser->id === $video->user_id) continue;
             Notification::create([
@@ -197,6 +204,45 @@ class CommentController extends Controller
     private function ensureVideoVisibleTo(Request $request, Video $video): void
     {
         abort_unless($video->isVisibleTo($request->user('sanctum')), 404);
+    }
+
+    private function commentPolicy(User $creator): string
+    {
+        return $creator->comment_policy ?? ($creator->allow_comments ? 'everyone' : 'none');
+    }
+
+    private function ensureCommentsReadable(Video $video): void
+    {
+        abort_unless(
+            $video->allow_comments && $this->commentPolicy($video->user) !== 'none',
+            403,
+            'Comentários estão desativados para este vídeo.',
+        );
+    }
+
+    /** @param  array<int, string>|null  $hiddenWords */
+    private function excludeHiddenWords($query, ?array $hiddenWords): void
+    {
+        foreach ($hiddenWords ?? [] as $word) {
+            $word = trim((string) $word);
+            if ($word === '') {
+                continue;
+            }
+            $query->whereRaw("body not like ? escape '!'", [LikePattern::contains($word)]);
+        }
+    }
+
+    /** @param  array<int, string>|null  $hiddenWords */
+    private function matchesHiddenWords(string $body, ?array $hiddenWords): bool
+    {
+        foreach ($hiddenWords ?? [] as $word) {
+            $word = trim((string) $word);
+            if ($word !== '' && mb_stripos($body, $word) !== false) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function validateCommentBody(string $body): string
