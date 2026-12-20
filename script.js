@@ -3319,6 +3319,14 @@ function renderizarMensagensDiretas(messages) {
         const body = window.document.createElement('p');
         body.textContent = String(message.body || message.content || message.text || '');
         item.append(author, body);
+        if (!isOwnMessage && message.id) {
+            const reportButton = window.document.createElement('button');
+            reportButton.type = 'button';
+            reportButton.className = 'direct-message-report';
+            reportButton.textContent = 'Denunciar';
+            reportButton.addEventListener('click', () => abrirDenuncia('message', message.id));
+            item.appendChild(reportButton);
+        }
         if (message.created_at) {
             const timestamp = new Date(message.created_at);
             if (!Number.isNaN(timestamp.getTime())) {
@@ -3462,7 +3470,7 @@ async function enviarMensagemDireta() {
             return;
         }
         if (!isOptionalIntegrationError(error)) {
-            directMessagesStatus.textContent = 'Não foi possível enviar esta mensagem.';
+            directMessagesStatus.textContent = error.message || 'Não foi possível enviar esta mensagem.';
             return;
         }
         if (!saveLocalDirectMessage(recipientId, message)) {
@@ -4188,9 +4196,12 @@ async function carregarModeracao() {
             item.className = 'notification-item moderation-item';
             const video = report.video || {};
             const reportedComment = report.comment;
+            const reportedMessage = report.message;
             const description = document.createElement('strong');
             description.textContent = report.target_type === 'user'
                 ? `Conta denunciada: @${report.reported_user?.username || 'indisponível'}`
+                : reportedMessage
+                ? `Mensagem denunciada: ${reportedMessage.body}`
                 : reportedComment
                 ? `Comentário denunciado: ${reportedComment.body}`
                 : video.description || 'Vídeo sem descrição';
@@ -4597,7 +4608,8 @@ reportForm.addEventListener('submit', async event => {
     const { type, id } = reportTarget;
     const path = type === 'video' ? `/videos/${id}/report`
         : type === 'comment' ? `/comments/${id}/report`
-            : `/users/${id}/report`;
+            : type === 'message' ? `/messages/${id}/report`
+                : `/users/${id}/report`;
     const submit = reportForm.querySelector('button[type="submit"]');
     submit.disabled = true;
     try {
@@ -4606,6 +4618,7 @@ reportForm.addEventListener('submit', async event => {
             body: {
                 reason: document.getElementById('report-reason').value,
                 details: document.getElementById('report-details').value.trim() || null,
+                block_author: document.getElementById('report-block-author')?.checked || false,
             },
         });
         fecharDenuncia();

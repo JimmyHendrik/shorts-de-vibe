@@ -47,6 +47,22 @@ class User extends Authenticatable implements MustVerifyEmail
         ];
     }
 
+    /** Idade em anos completos, ou null sem data de nascimento conhecida. */
+    public function age(): ?int
+    {
+        return $this->birth_date?->age;
+    }
+
+    public function isAdult(): bool
+    {
+        return $this->age() !== null && $this->age() >= 18;
+    }
+
+    public function isMinor(): bool
+    {
+        return $this->age() !== null && $this->age() < 18;
+    }
+
     public function videos(): HasMany
     {
         return $this->hasMany(Video::class);

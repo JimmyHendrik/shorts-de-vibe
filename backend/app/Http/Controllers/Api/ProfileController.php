@@ -25,6 +25,8 @@ class ProfileController extends Controller
     public function showUser(Request $request, \App\Models\User $user): JsonResponse
     {
         $viewer = $request->user('sanctum');
+        // Conta suspensa some do perfil público (o dono continua vendo o seu).
+        abort_if($user->suspended_at && ! $viewer?->is($user), 404);
         abort_if($viewer && ($viewer->blockedUsers()->whereKey($user->id)->exists() || $viewer->blockedByUsers()->whereKey($user->id)->exists()), 404);
         abort_unless(
             ! $user->is_private
@@ -53,6 +55,7 @@ class ProfileController extends Controller
             ->when($viewer, fn ($query) => $query->where('id', '<>', $viewer->id))
             ->whereNotIn('id', array_merge($followingIds, $hiddenIds, $blockedIds))
             ->where('is_private', false)
+            ->whereNull('suspended_at')
             ->withCount(['videos', 'followers'])
             ->limit(60)
             ->get();

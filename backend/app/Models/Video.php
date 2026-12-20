@@ -80,6 +80,23 @@ class Video extends Model
             if ($viewer) {
                 $query->orWhere('videos.user_id', $viewer->id);
             }
+        })->where(function (Builder $query) use ($viewer): void {
+            // Autor suspenso some para todo mundo, exceto para si mesmo.
+            $query->whereHas('user', fn (Builder $users) => $users->whereNull('users.suspended_at'));
+            if ($viewer) {
+                $query->orWhere('videos.user_id', $viewer->id);
+            }
+        })->where(function (Builder $query) use ($viewer): void {
+            // Vídeo restrito por idade só para adulto com idade conhecida
+            // (anônimo, menor e conta sem nascimento ficam de fora),
+            // exceto o próprio dono.
+            $query->where('videos.age_restricted', false);
+            if ($viewer?->isAdult()) {
+                $query->orWhere('videos.age_restricted', true);
+            }
+            if ($viewer) {
+                $query->orWhere('videos.user_id', $viewer->id);
+            }
         })->when($viewer, function (Builder $query) use ($viewer): void {
             $query->whereNotIn('videos.user_id', function ($blocked) use ($viewer): void {
                 $blocked->select('blocked_id')->from('user_blocks')->where('blocker_id', $viewer->id)
@@ -98,6 +115,14 @@ class Video extends Model
         })->orWhere(function ($query) use ($viewer): void {
             $query->where('blocker_id', $this->user_id)->where('blocked_id', $viewer->id);
         })->exists()) {
+            return false;
+        }
+
+        if ($this->user?->suspended_at) {
+            return false;
+        }
+
+        if ($this->age_restricted && ! $viewer?->isAdult()) {
             return false;
         }
 

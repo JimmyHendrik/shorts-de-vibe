@@ -90,6 +90,7 @@ Route::middleware(['auth:sanctum', 'verified', 'legal.completed', 'throttle:veri
     Route::post('/videos/{video}/comments', [CommentController::class, 'store'])->middleware('throttle:comments');
     Route::patch('/comments/{comment}/pin', [CommentController::class, 'togglePin']);
     Route::post('/comments/{comment}/report', [FeedSafetyController::class, 'reportComment'])->middleware('throttle:reports');
+    Route::post('/messages/{message}/report', [FeedSafetyController::class, 'reportMessage'])->middleware('throttle:reports');
     Route::patch('/comments/{comment}', [CommentController::class, 'update']);
     Route::delete('/comments/{comment}', [CommentController::class, 'destroy']);
     Route::post('/videos/upload', [VideoUploadController::class, 'store'])->middleware('throttle:uploads');
