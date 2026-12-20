@@ -153,6 +153,18 @@ class ProfileController extends Controller
             'onboarding_completed' => ['sometimes', 'boolean'],
         ]);
 
+        // allow_comments (legado) e comment_policy precisam andar juntos:
+        // o front envia os dois, e uma combinação contraditória
+        // (allow_comments=false + policy 'everyone') reabriria comentários
+        // que o usuário desativou. O desligamento explícito vence.
+        if (array_key_exists('allow_comments', $data) && ! $data['allow_comments']) {
+            $data['comment_policy'] = 'none';
+        } elseif (array_key_exists('comment_policy', $data)) {
+            $data['allow_comments'] = $data['comment_policy'] !== 'none';
+        } elseif (array_key_exists('allow_comments', $data) && $data['allow_comments'] && $user->comment_policy === 'none') {
+            $data['comment_policy'] = 'everyone';
+        }
+
         $user->update($data);
         $user->loadCount(['videos', 'followers', 'following']);
         $user->loadSum('videos', 'view_count');
