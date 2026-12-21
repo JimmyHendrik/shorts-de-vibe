@@ -20,12 +20,17 @@ O Docker continua disponível como alternativa, mas não é necessário para o u
 2. Crie um banco chamado `vibe` no phpMyAdmin.
 3. Copie `backend/.env.example` para `backend/.env`.
 4. Ajuste `DB_USERNAME` e `DB_PASSWORD` conforme o MySQL do seu WAMP.
-5. Dentro de `backend`, gere a chave e crie as tabelas:
+5. Dentro de `backend`, instale as dependências, gere a chave e crie as tabelas:
 
 ```powershell
+composer install
 php artisan key:generate
 php artisan migrate
 ```
+
+> Requer PHP 8.4 ou mais novo (o `composer.lock` atual exige PHP ≥ 8.4.1).
+> Os assets do emoji-picker já vêm versionados em `emoji-picker/vendor/`, então
+> um clone novo não precisa de build do frontend para o seletor de emojis funcionar.
 
 ### Sugestões de localização
 
@@ -68,7 +73,7 @@ post_max_size = 64M
 Em um terminal, inicie a API:
 
 ```powershell
-cd "D:\programação\cursos\Projeto vibe\vibe-2\backend"
+cd backend
 php artisan serve --host=0.0.0.0 --port=8000
 ```
 
@@ -86,7 +91,9 @@ Deixe o aparelho na mesma rede Wi-Fi do computador. Use o IPv4 local do computad
 http://192.168.0.8:5500
 ```
 
-O frontend identifica esse endereço e usa automaticamente a API na porta 8000. Se o Windows solicitar, permita o acesso do PHP e do Live Server na rede privada.
+O frontend identifica esse endereço e usa automaticamente a API na porta 8000 (a CSP do `index.html` libera `http://*:8000` justamente para esse teste pelo IP local; em produção, restrinja para o domínio real da API). Se o Windows solicitar, permita o acesso do PHP e do Live Server na rede privada.
+
+Com o `manifest.webmanifest` e os ícones em `img/`, o Vibe também pode ser **instalado como aplicativo** pelo navegador do celular ("Adicionar à tela inicial"), servido por HTTPS ou `localhost`.
 
 ## Testes locais
 
