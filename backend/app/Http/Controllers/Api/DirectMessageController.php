@@ -91,6 +91,7 @@ class DirectMessageController extends Controller
         $recipient = User::findOrFail($data['recipient_id']);
         abort_if($sender->is($recipient), 422, 'Você não pode enviar mensagens para si mesmo.');
         $this->ensureAllowed($sender, $recipient);
+        $this->ensureAdultMinorRule($sender, $recipient);
         $message = DirectMessage::create([
             'sender_id' => $sender->id,
             'receiver_id' => $recipient->id,
@@ -98,6 +99,33 @@ class DirectMessageController extends Controller
         ])->load('sender:id,username,name,avatar_url');
 
         return response()->json(['data' => ['message' => $message]], 201);
+    }
+
+    /**
+     * Regra decidida pelo dono do produto: adulto não inicia DM com menor
+     * de jeito nenhum. Se o menor já mandou mensagem nesta conversa, o
+     * adulto pode responder. Menor com menor e adulto com adulto seguem
+     * as regras normais. Idade desconhecida é tratada de forma
+     * conservadora dos dois lados: quem envia sem nascimento conta como
+     * adulto e quem recebe sem nascimento conta como menor (na prática o
+     * gate legal já exige nascimento para usar DM).
+     */
+    private function ensureAdultMinorRule(User $sender, User $recipient): void
+    {
+        $senderCountsAsAdult = ! $sender->isMinor();
+        $recipientCountsAsMinor = ! $recipient->isAdult();
+        if (! $senderCountsAsAdult || ! $recipientCountsAsMinor) {
+            return;
+        }
+        $minorStarted = DirectMessage::query()
+            ->where('sender_id', $recipient->id)
+            ->where('receiver_id', $sender->id)
+            ->exists();
+        abort_unless(
+            $minorStarted,
+            403,
+            'Adultos não podem iniciar conversa com contas de menores de idade.',
+        );
     }
 
     private function ensureAllowed(User $viewer, User $other): void
