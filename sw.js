@@ -6,8 +6,7 @@ const APP_SHELL = [
   './emoji-picker/init.js', './emoji-picker/vendor/index.js',
   './emoji-picker/vendor/picker.js', './emoji-picker/vendor/database.js',
   './emoji-picker/i18n/pt_BR.js', './emoji-picker/pt-emojibase-data.json',
-  './manifest.webmanifest', './img/icon-192.png', './img/icon-512.png',
-  './img/vibe-mark.png', './img/favicon.png'
+  './manifest.webmanifest', './img/vibe-mark.png', './img/favicon.png'
 ];
 
 self.addEventListener('install', event => {

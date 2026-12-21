@@ -10,20 +10,20 @@
   "theme_color": "#0b0b10",
   "icons": [
     {
-      "src": "img/icon-192.png",
-      "sizes": "192x192",
+      "src": "img/favicon.png",
+      "sizes": "256x256",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "img/icon-512.png",
-      "sizes": "512x512",
+      "src": "img/vibe-mark.png",
+      "sizes": "1254x1254",
       "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "img/icon-maskable-512.png",
-      "sizes": "512x512",
+      "src": "img/vibe-mark.png",
+      "sizes": "1254x1254",
       "type": "image/png",
       "purpose": "maskable"
     }
