@@ -6,6 +6,9 @@
 # Dependências futuras
 node_modules/
 vendor/
+# Exceção: assets do emoji-picker versionados (clone novo sem build)
+!emoji-picker/vendor/
+!emoji-picker/vendor/**
 /tmp/
 
 # Logs
