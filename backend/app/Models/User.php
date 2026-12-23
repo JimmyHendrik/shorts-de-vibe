@@ -15,7 +15,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Laravel\Sanctum\HasApiTokens;
 use Illuminate\Database\Eloquent\Relations\HasMany as EloquentHasMany;
 
-#[Fillable(['name', 'username', 'email', 'google_id', 'password', 'bio', 'avatar_url', 'cover_url', 'is_private', 'show_liked_videos', 'allow_following', 'allow_comments', 'interests', 'onboarding_completed', 'birth_date', 'terms_accepted_at', 'terms_version', 'accepted_ip', 'is_admin', 'allow_downloads', 'comment_policy', 'hidden_words', 'suspended_at'])]
+#[Fillable(['name', 'username', 'email', 'google_id', 'password', 'password_set_at', 'bio', 'avatar_url', 'cover_url', 'is_private', 'show_liked_videos', 'allow_following', 'allow_comments', 'interests', 'onboarding_completed', 'birth_date', 'terms_accepted_at', 'terms_version', 'accepted_ip', 'is_admin', 'allow_downloads', 'comment_policy', 'hidden_words', 'suspended_at'])]
 #[Hidden(['password', 'remember_token'])]
 class User extends Authenticatable implements MustVerifyEmail
 {
@@ -44,7 +44,14 @@ class User extends Authenticatable implements MustVerifyEmail
             'allow_downloads' => 'boolean',
             'hidden_words' => 'array',
             'suspended_at' => 'datetime',
+            'password_set_at' => 'datetime',
         ];
+    }
+
+    /** Senha conhecida definida pela pessoa (conta só-Google nasce sem). */
+    public function hasKnownPassword(): bool
+    {
+        return $this->password_set_at !== null;
     }
 
     /** Idade em anos completos, ou null sem data de nascimento conhecida. */
