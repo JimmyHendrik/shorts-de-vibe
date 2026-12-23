@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vibe-shell-v6';
+const CACHE_NAME = 'vibe-shell-v7';
 const APP_SHELL = [
   './', './index.html', './style.css', './vibe-design.css', './vibe-glass.css',
   './script.js', './ui-helpers.js', './api-client.js', './feed-client.js',
