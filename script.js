@@ -696,6 +696,12 @@ const authTitle = document.getElementById('auth-title');
 const authError = document.getElementById('auth-error');
 const authSubmit = document.getElementById('auth-submit');
 const authForgot = document.getElementById('auth-forgot');
+const authResendVerification = document.getElementById('auth-resend-verification');
+const authContinueReset = document.getElementById('auth-continue-reset');
+const authRights = document.getElementById('auth-rights');
+const accountFlowModal = document.getElementById('account-flow-modal');
+let pendingResetToken = null;
+let pendingResetEmail = null;
 const authToggle = document.getElementById('auth-toggle');
 const authGoogleBtn = document.getElementById('auth-google-btn');
 const authBirthDate = document.getElementById('auth-birth-date');
@@ -2082,6 +2088,31 @@ if (authGoogleBtn) {
     authGoogleBtn.addEventListener('click', iniciarGoogleAuth);
 }
 authForgot.addEventListener('click', () => void solicitarRedefinicaoSenha());
+authResendVerification.addEventListener('click', () => abrirEstadoVerificacaoEmail('resend'));
+authContinueReset.addEventListener('click', () => abrirRedefinicaoSenha());
+authRights.addEventListener('click', abrirDireitosSemLogin);
+document.querySelector('.close-account-flow').addEventListener('click', fecharFluxoConta);
+accountFlowModal.addEventListener('click', event => {
+    if (event.target === accountFlowModal) fecharFluxoConta();
+});
+document.getElementById('reset-password-form').addEventListener('submit', event => {
+    event.preventDefault();
+    void concluirRedefinicaoSenha();
+});
+document.getElementById('resend-verification-form').addEventListener('submit', event => {
+    event.preventDefault();
+    void reenviarVerificacaoEmail();
+});
+document.getElementById('email-verification-login').addEventListener('click', () => {
+    fecharFluxoConta();
+    abrirAutenticacao();
+});
+document.getElementById('rights-request-code').addEventListener('click', () => void solicitarCodigoDireitos());
+document.getElementById('account-rights-form').addEventListener('submit', event => {
+    event.preventDefault();
+    void concluirDireitosSemLogin();
+});
+document.getElementById('request-credentials-code').addEventListener('click', () => void solicitarCodigoCredenciais());
 authForm.addEventListener('submit', event => {
     event.preventDefault();
     void enviarAutenticacao();
@@ -2245,6 +2276,7 @@ document.querySelector('.close-playlists').addEventListener('click', fecharPlayl
 playlistForm.addEventListener('submit', event => { event.preventDefault(); void criarPlaylist(); });
 function fecharTelaDoTopo() {
     const telas = [
+        [accountFlowModal, fecharFluxoConta],
         [authModal, () => fecharAutenticacao()],
         [profileModal, fecharPerfil],
         [directMessagesModal, fecharMensagensDiretas],
@@ -3550,6 +3582,11 @@ function renderizarPerfil(data) {
     const requestDeletionCodeButton = document.getElementById('request-deletion-code');
     if (deleteCodeWrap) deleteCodeWrap.hidden = !isGoogleAccount;
     if (requestDeletionCodeButton) requestDeletionCodeButton.hidden = !isGoogleAccount;
+    const googleSemSenha = isGoogleAccount && user.has_password === false;
+    document.getElementById('credentials-google-hint').hidden = !googleSemSenha;
+    document.getElementById('account-current-password-wrap').hidden = googleSemSenha;
+    document.getElementById('account-credentials-code-wrap').hidden = !googleSemSenha;
+    document.getElementById('request-credentials-code').hidden = !googleSemSenha;
 
     localDraftObjectUrls.forEach(url => URL.revokeObjectURL(url));
     localDraftObjectUrls = [];
@@ -4398,6 +4435,8 @@ async function atualizarCredenciaisConta() {
         current_password: document.getElementById('account-current-password').value,
     };
     const email = document.getElementById('account-new-email').value.trim();
+    const confirmationCode = document.getElementById('account-credentials-code').value.trim();
+    if (confirmationCode) body.confirmation_code = confirmationCode;
     const password = document.getElementById('account-new-password').value;
     const confirmation = document.getElementById('account-new-password-confirmation').value;
     if (email) body.email = email;
@@ -4412,10 +4451,25 @@ async function atualizarCredenciaisConta() {
             sessionStorage.setItem('vibe_auth_token', authToken);
         }
         document.getElementById('credentials-form').reset();
+        if (typeof payload.has_password === 'boolean' && authenticatedUser) {
+            authenticatedUser.has_password = payload.has_password;
+        }
         profileError.textContent = payload.message || 'Dados de acesso atualizados.';
         profileError.hidden = false;
     } catch (error) {
         profileError.textContent = error.message || 'Não foi possível atualizar os dados de acesso.';
+        profileError.hidden = false;
+    }
+}
+
+async function solicitarCodigoCredenciais() {
+    try {
+        const payload = await apiRequest('/auth/account/credentials-code', { method: 'POST' });
+        profileError.textContent = payload.message || 'Enviamos um código de confirmação para o e-mail da sua conta.';
+        profileError.hidden = false;
+        document.getElementById('account-credentials-code').focus();
+    } catch (error) {
+        profileError.textContent = error.message || 'Não foi possível enviar o código de confirmação.';
         profileError.hidden = false;
     }
 }
@@ -4904,6 +4958,9 @@ function definirModoAutenticacao(mode) {
     authSubmit.textContent = isRegistering ? 'Criar conta' : 'Entrar';
     authToggle.textContent = isRegistering ? 'Já tenho uma conta' : 'Criar uma conta';
     authForgot.hidden = isRegistering;
+    authResendVerification.hidden = isRegistering;
+    authRights.hidden = isRegistering;
+    authContinueReset.hidden = isRegistering || !pendingResetToken;
     document.getElementById('auth-name').required = isRegistering;
     document.getElementById('auth-username').required = isRegistering;
     document.getElementById('auth-password-confirmation').required = isRegistering;
@@ -4919,13 +4976,18 @@ function definirModoAutenticacao(mode) {
 }
 
 async function solicitarRedefinicaoSenha() {
-    const email = window.prompt('Digite o e-mail da sua conta:');
-    if (!email) return;
+    const emailInput = document.getElementById('auth-email');
+    const email = emailInput.value.trim();
+    if (!email) {
+        setAuthError('Digite o e-mail da sua conta para receber o link de redefinição.');
+        emailInput.focus();
+        return;
+    }
     authForgot.disabled = true;
     try {
         const payload = await apiRequest('/auth/forgot-password', {
             method: 'POST',
-            body: { email: email.trim() },
+            body: { email },
             includeAuth: false,
         });
         setAuthError(payload.message || 'Confira seu e-mail para redefinir a senha.');
@@ -4936,26 +4998,181 @@ async function solicitarRedefinicaoSenha() {
     }
 }
 
-async function concluirRedefinicaoSenhaUrl(token, email) {
-    const password = window.prompt(`Nova senha para ${email} (mínimo de 8 caracteres):`);
-    if (!password) return;
-    const confirmation = window.prompt('Confirme a nova senha:');
-    if (confirmation === null) return;
+function abrirFluxoConta(titulo, secaoId) {
+    document.getElementById('account-flow-title').textContent = titulo;
+    ['reset-password-form', 'email-verification-state', 'account-rights-form'].forEach(id => {
+        document.getElementById(id).hidden = id !== secaoId;
+    });
+    accountFlowModal.classList.add('active');
+    accountFlowModal.setAttribute('aria-hidden', 'false');
+}
+
+function fecharFluxoConta() {
+    accountFlowModal.classList.remove('active');
+    accountFlowModal.setAttribute('aria-hidden', 'true');
+}
+
+function abrirRedefinicaoSenha() {
+    if (!pendingResetToken) return;
+    document.getElementById('reset-password-email').textContent = pendingResetEmail || '';
+    const erro = document.getElementById('reset-password-error');
+    erro.hidden = true;
+    abrirFluxoConta('Nova senha', 'reset-password-form');
+    document.getElementById('reset-new-password').focus();
+}
+
+async function concluirRedefinicaoSenha() {
+    const password = document.getElementById('reset-new-password').value;
+    const confirmation = document.getElementById('reset-new-password-confirmation').value;
+    const erro = document.getElementById('reset-password-error');
+    const mostrarErro = mensagem => {
+        erro.textContent = mensagem;
+        erro.hidden = false;
+    };
+    if (password.length < 8) {
+        mostrarErro('A nova senha deve ter pelo menos 8 caracteres.');
+        return;
+    }
+    if (password !== confirmation) {
+        mostrarErro('A confirmação da nova senha não confere.');
+        return;
+    }
     try {
         const payload = await apiRequest('/auth/reset-password', {
             method: 'POST',
             body: {
-                token,
-                email,
+                token: pendingResetToken,
+                email: pendingResetEmail,
                 password,
                 password_confirmation: confirmation,
             },
             includeAuth: false,
         });
-        setFeedStatus(payload.message || 'Senha redefinida com sucesso.', { visible: true });
+        pendingResetToken = null;
+        pendingResetEmail = null;
+        authContinueReset.hidden = true;
+        document.getElementById('reset-password-form').reset();
+        fecharFluxoConta();
+        setFeedStatus(payload.message || 'Senha redefinida com sucesso. Entre com a nova senha.', { visible: true });
         abrirAutenticacao();
     } catch (error) {
-        setFeedStatus(error.message || 'Não foi possível redefinir a senha.', { visible: true });
+        mostrarErro(error.message || 'Não foi possível redefinir a senha. Peça um novo link se este expirou.');
+    }
+}
+
+function abrirEstadoVerificacaoEmail(estado) {
+    const mensagem = document.getElementById('email-verification-message');
+    const form = document.getElementById('resend-verification-form');
+    const erro = document.getElementById('email-verification-error');
+    erro.hidden = true;
+    if (estado === 'confirmed') {
+        mensagem.textContent = 'E-mail confirmado com sucesso. Agora é só entrar na sua conta.';
+        form.hidden = true;
+    } else {
+        mensagem.textContent = estado === 'invalid'
+            ? 'Este link de confirmação é inválido ou expirou. Informe o e-mail e a senha da conta para receber um novo link.'
+            : 'Informe o e-mail e a senha da conta para receber um novo link de confirmação.';
+        form.hidden = false;
+        const emailAuth = document.getElementById('auth-email').value.trim();
+        if (emailAuth) document.getElementById('resend-verification-email').value = emailAuth;
+    }
+    abrirFluxoConta('Confirmação de e-mail', 'email-verification-state');
+    if (!form.hidden) document.getElementById('resend-verification-email').focus();
+}
+
+async function reenviarVerificacaoEmail() {
+    const erro = document.getElementById('email-verification-error');
+    try {
+        const payload = await apiRequest('/auth/email/resend-verification', {
+            method: 'POST',
+            body: {
+                email: document.getElementById('resend-verification-email').value.trim(),
+                password: document.getElementById('resend-verification-password').value,
+            },
+            includeAuth: false,
+        });
+        document.getElementById('resend-verification-password').value = '';
+        erro.textContent = payload.message || 'Se houver uma conta aguardando confirmação, enviaremos um novo link.';
+        erro.hidden = false;
+    } catch (error) {
+        erro.textContent = error.message || 'Não foi possível reenviar a confirmação.';
+        erro.hidden = false;
+    }
+}
+
+function abrirDireitosSemLogin() {
+    const erro = document.getElementById('rights-error');
+    erro.hidden = true;
+    const emailAuth = document.getElementById('auth-email').value.trim();
+    if (emailAuth) document.getElementById('rights-email').value = emailAuth;
+    abrirFluxoConta('Meus dados sem entrar', 'account-rights-form');
+    document.getElementById('rights-email').focus();
+}
+
+function mostrarErroDireitos(mensagem) {
+    const erro = document.getElementById('rights-error');
+    erro.textContent = mensagem;
+    erro.hidden = false;
+}
+
+async function solicitarCodigoDireitos() {
+    const email = document.getElementById('rights-email').value.trim();
+    if (!email) {
+        mostrarErroDireitos('Informe o e-mail da conta para receber o código.');
+        return;
+    }
+    try {
+        const payload = await apiRequest('/auth/account/rights-code', {
+            method: 'POST',
+            body: { email, action: document.getElementById('rights-action').value },
+            includeAuth: false,
+        });
+        mostrarErroDireitos(payload.message || 'Se houver uma conta para este e-mail, enviaremos um código.');
+        document.getElementById('rights-code').focus();
+    } catch (error) {
+        mostrarErroDireitos(error.message || 'Não foi possível enviar o código.');
+    }
+}
+
+async function concluirDireitosSemLogin() {
+    const email = document.getElementById('rights-email').value.trim();
+    const code = document.getElementById('rights-code').value.trim();
+    const action = document.getElementById('rights-action').value;
+    if (!email || code.length !== 6) {
+        mostrarErroDireitos('Informe o e-mail da conta e o código de 6 dígitos enviado a ele.');
+        return;
+    }
+    try {
+        if (action === 'export') {
+            const response = await fetch(apiUrl('/auth/account/rights/export'), {
+                method: 'POST',
+                headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email, code }),
+            });
+            if (!response.ok) {
+                const payload = await response.json().catch(() => null);
+                throw new Error(payload?.message || 'Código inválido ou expirado.');
+            }
+            const blob = await response.blob();
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(blob);
+            link.download = 'meus-dados-vibe.json';
+            link.click();
+            URL.revokeObjectURL(link.href);
+            fecharFluxoConta();
+            setFeedStatus('Dados exportados. Confira o arquivo baixado.', { visible: true });
+            return;
+        }
+        if (!window.confirm('Excluir permanentemente sua conta, vídeos e dados? Esta ação não pode ser desfeita.')) return;
+        await apiRequest('/auth/account/rights', {
+            method: 'DELETE',
+            body: { email, code },
+            includeAuth: false,
+        });
+        fecharFluxoConta();
+        setFeedStatus('Conta excluída permanentemente.', { visible: true });
+    } catch (error) {
+        mostrarErroDireitos(error.message || 'Não foi possível concluir. Confira o código e tente de novo.');
     }
 }
 
@@ -5071,7 +5288,17 @@ async function restaurarSessao() {
         const newSearch = urlParams.toString();
         const cleanUrl = window.location.pathname + (newSearch ? `?${newSearch}` : '') + window.location.hash;
         window.history.replaceState({}, document.title, cleanUrl);
-        await concluirRedefinicaoSenhaUrl(resetToken, resetEmail);
+        pendingResetToken = resetToken;
+        pendingResetEmail = resetEmail;
+        abrirRedefinicaoSenha();
+    }
+    if (urlParams.has('email_verification')) {
+        const estado = urlParams.get('email_verification');
+        urlParams.delete('email_verification');
+        const newSearch = urlParams.toString();
+        const cleanUrl = window.location.pathname + (newSearch ? `?${newSearch}` : '') + window.location.hash;
+        window.history.replaceState({}, document.title, cleanUrl);
+        abrirEstadoVerificacaoEmail(estado === 'confirmed' ? 'confirmed' : 'invalid');
     }
     if (urlParams.has('google_setup_token')) {
         googleSetupToken = urlParams.get('google_setup_token');

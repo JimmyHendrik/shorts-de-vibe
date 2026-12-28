@@ -229,6 +229,7 @@ class ProfileController extends Controller
             'allow_comments' => (bool) $user->allow_comments,
             ...($includePrivate ? [
                 'has_google' => (bool) $user->google_id,
+                'has_password' => $user->hasKnownPassword(),
                 'allow_downloads' => (bool) $user->allow_downloads,
                 'comment_policy' => $user->comment_policy ?? 'everyone',
                 'hidden_words' => $user->hidden_words ?? [],

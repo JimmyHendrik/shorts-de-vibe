@@ -58,6 +58,7 @@ class AuthController extends Controller
             'username' => $data['username'],
             'email' => $data['email'],
             'password' => Hash::make($data['password']),
+            'password_set_at' => now(),
             'birth_date' => $data['birth_date'],
             'terms_accepted_at' => now(),
             'terms_version' => '1.0',
@@ -66,6 +67,7 @@ class AuthController extends Controller
 
         $user->sendEmailVerificationNotification();
         $user->setAttribute('is_moderator', $this->isModerator($user));
+        $user->setAttribute('has_password', $user->hasKnownPassword());
 
         return response()->json([
             'user' => $user,
@@ -109,6 +111,7 @@ class AuthController extends Controller
         // que possam ter sido copiadas do navegador.
         $user->tokens()->delete();
         $user->setAttribute('is_moderator', $this->isModerator($user));
+        $user->setAttribute('has_password', $user->hasKnownPassword());
 
         return response()->json([
             'user' => $user,
@@ -155,6 +158,7 @@ class AuthController extends Controller
         $user->save();
         $user->tokens()->delete();
         $user->setAttribute('is_moderator', $this->isModerator($user));
+        $user->setAttribute('has_password', $user->hasKnownPassword());
 
         return response()->json([
             'user' => $user,
@@ -197,6 +201,7 @@ class AuthController extends Controller
         $status = Password::reset($data, function (User $user, string $password): void {
             $user->forceFill([
                 'password' => Hash::make($password),
+                'password_set_at' => now(),
                 'remember_token' => Str::random(60),
             ])->save();
             $user->tokens()->delete();
@@ -227,16 +232,59 @@ class AuthController extends Controller
         return response()->json(['message' => 'Enviamos um novo link de confirmação para seu e-mail.']);
     }
 
-    public function verifyEmail(Request $request, int $id, string $hash): JsonResponse
+    /**
+     * Reenvio de confirmação sem token: quem cadastrou e perdeu o link
+     * não consegue logar (login de não verificado não entrega token),
+     * então a prova é e-mail + senha. A resposta é sempre a mesma,
+     * exista a conta ou não, esteja verificada ou não, para não virar
+     * oráculo de enumeração de e-mails.
+     */
+    public function resendVerification(Request $request): JsonResponse
     {
-        $user = User::findOrFail($id);
-        abort_unless(hash_equals(sha1($user->getEmailForVerification()), $hash), 403, 'Link de confirmação inválido.');
+        $data = $request->validate([
+            'email' => ['required', 'email'],
+            'password' => ['required', 'string'],
+        ], [
+            'email.required' => 'O e-mail é obrigatório.',
+            'email.email' => 'Digite um e-mail válido.',
+            'password.required' => 'A senha é obrigatória.',
+        ]);
+
+        $user = User::where('email', $data['email'])->first();
+        if ($user && ! $user->hasVerifiedEmail() && Hash::check($data['password'], $user->password)) {
+            $user->sendEmailVerificationNotification();
+        }
+
+        return response()->json([
+            'message' => 'Se houver uma conta aguardando confirmação para este e-mail, enviaremos um novo link.',
+        ]);
+    }
+
+    public function verifyEmail(Request $request, int $id, string $hash)
+    {
+        $frontend = rtrim((string) config('services.vibe.frontend_url', 'http://localhost:5500'), '/');
+        $user = User::find($id);
+        $valid = $request->hasValidSignature()
+            && $user
+            && hash_equals(sha1($user->getEmailForVerification()), $hash);
+
+        if (! $valid) {
+            if ($request->expectsJson()) {
+                return response()->json(['message' => 'Link de confirmação inválido ou expirado.'], 403);
+            }
+
+            return redirect()->away($frontend.'/?email_verification=invalid');
+        }
 
         if (! $user->hasVerifiedEmail()) {
             $user->markEmailAsVerified();
         }
 
-        return response()->json(['message' => 'E-mail confirmado com sucesso.']);
+        if ($request->expectsJson()) {
+            return response()->json(['message' => 'E-mail confirmado com sucesso.']);
+        }
+
+        return redirect()->away($frontend.'/?email_verification=confirmed');
     }
 
     public function me(Request $request): User
@@ -244,6 +292,7 @@ class AuthController extends Controller
         $user = $request->user();
         abort_if($user->suspended_at, 403, 'Esta conta está suspensa.');
         $user->setAttribute('is_moderator', $this->isModerator($user));
+        $user->setAttribute('has_password', $user->hasKnownPassword());
 
         return $user;
     }

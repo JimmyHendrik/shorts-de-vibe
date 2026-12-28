@@ -5,7 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Report;
 use App\Models\User;
+use App\Notifications\AccountAccessCode;
 use App\Notifications\AccountDeletionCode;
+use App\Notifications\EmailChangedNotice;
 use App\Services\CloudinaryImageUploader;
 use App\Services\CloudinaryVideoUploader;
 use Illuminate\Http\JsonResponse;
@@ -13,6 +15,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Notification;
 use Illuminate\Validation\Rule;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
@@ -25,7 +28,12 @@ class AccountController extends Controller
 
     public function export(Request $request): StreamedResponse
     {
-        $user = $request->user()->load([
+        return $this->exportResponse($request->user());
+    }
+
+    private function exportResponse(User $user): StreamedResponse
+    {
+        $user->load([
             'videos' => fn ($query) => $query->withCount(['likes', 'comments', 'favorites']),
             'comments.video:id,description',
         ]);
@@ -70,32 +78,83 @@ class AccountController extends Controller
         );
     }
 
+    /**
+     * Código para definir senha em conta Google que ainda não tem senha
+     * conhecida. Com senha já definida, a troca exige a senha atual e
+     * este código não é emitido.
+     */
+    public function requestCredentialsCode(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        abort_unless(
+            $user->google_id && ! $user->hasKnownPassword(),
+            422,
+            'Sua conta já tem senha: confirme a senha atual para alterar os dados de acesso.',
+        );
+
+        $this->issueAccountCode($user, 'credentials');
+
+        return response()->json([
+            'message' => 'Enviamos um código de confirmação para o e-mail da sua conta.',
+        ]);
+    }
+
     public function updateCredentials(Request $request): JsonResponse
     {
         $user = $request->user();
         $data = $request->validate([
-            'current_password' => ['required', 'string'],
+            'current_password' => ['nullable', 'string'],
+            'confirmation_code' => ['nullable', 'string', 'digits:6'],
             'email' => ['sometimes', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user)],
             'password' => ['sometimes', 'string', 'min:8', 'confirmed'],
         ]);
-        abort_unless(Hash::check($data['current_password'], $user->password), 422, 'A senha atual não confere.');
         abort_unless(isset($data['email']) || isset($data['password']), 422, 'Informe um novo e-mail ou uma nova senha.');
 
-        if (isset($data['email']) && $data['email'] !== $user->email) {
+        $passwordConfirmed = filled($data['current_password'] ?? null)
+            && Hash::check($data['current_password'], $user->password);
+        // Conta Google sem senha conhecida confirma com código por e-mail;
+        // quem já tem senha conhecida não pode trocar só com o código.
+        $codeConfirmed = $user->google_id
+            && ! $user->hasKnownPassword()
+            && filled($data['confirmation_code'] ?? null)
+            && $this->accountCodeMatches($user, 'credentials', $data['confirmation_code']);
+        abort_unless(
+            $passwordConfirmed || $codeConfirmed,
+            422,
+            $user->google_id && ! $user->hasKnownPassword()
+                ? 'Informe o código de confirmação enviado ao seu e-mail para definir sua senha.'
+                : 'A senha atual não confere.',
+        );
+
+        $oldEmail = $user->email;
+        $emailChanged = isset($data['email']) && $data['email'] !== $user->email;
+        if ($emailChanged) {
             $user->email = $data['email'];
             $user->email_verified_at = null;
         }
         if (isset($data['password'])) {
             $user->password = Hash::make($data['password']);
+            $user->password_set_at = now();
             $user->tokens()->delete();
+        } elseif ($passwordConfirmed && ! $user->hasKnownPassword()) {
+            // Provou conhecer a senha atual: registra para os próximos fluxos.
+            $user->password_set_at = now();
         }
         $user->save();
+        if ($codeConfirmed) {
+            Cache::forget($this->accountCodeCacheKey($user, 'credentials'));
+        }
+        if ($emailChanged) {
+            Notification::route('mail', $oldEmail)
+                ->notify(new EmailChangedNotice($user->username, $user->email));
+        }
         if (! $user->hasVerifiedEmail()) {
             $user->sendEmailVerificationNotification();
         }
 
         return response()->json([
             'message' => 'Dados de acesso atualizados. Confirme o novo e-mail, se aplicável.',
+            'has_password' => $user->hasKnownPassword(),
             ... (isset($data['password']) ? ['token' => $user->createToken('vibe-web')->plainTextToken] : []),
         ]);
     }
@@ -110,18 +169,73 @@ class AccountController extends Controller
         $user = $request->user();
         abort_unless($user->google_id, 422, 'Contas com senha confirmam a exclusão informando a senha atual.');
 
-        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
-        Cache::put($this->deletionCodeCacheKey($user), [
-            'hash' => $this->hashDeletionCode($code),
-            'attempts' => 0,
-            'expires_at' => now()->addMinutes(self::DELETION_CODE_TTL_MINUTES)->timestamp,
-        ], now()->addMinutes(self::DELETION_CODE_TTL_MINUTES));
-
-        $user->notify(new AccountDeletionCode($code, self::DELETION_CODE_TTL_MINUTES));
+        $this->issueAccountCode($user, 'deletion');
 
         return response()->json([
             'message' => 'Enviamos um código de confirmação para o e-mail da sua conta.',
         ]);
+    }
+
+    /**
+     * Canal de direitos sem login: quem não consegue entrar (suspenso,
+     * não verificado, sem token válido) pede um código ao e-mail da
+     * conta para exportar ou excluir os dados. Resposta sempre igual,
+     * exista a conta ou não, e o código só serve para a ação pedida.
+     */
+    public function requestRightsCode(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            'email' => ['required', 'email'],
+            'action' => ['required', Rule::in(['export', 'delete'])],
+        ]);
+
+        $user = User::where('email', $data['email'])->first();
+        if ($user) {
+            $this->issueAccountCode($user, 'rights-'.$data['action']);
+        }
+
+        return response()->json([
+            'message' => 'Se houver uma conta para este e-mail, enviaremos um código de confirmação.',
+        ]);
+    }
+
+    public function exportWithRightsCode(Request $request): StreamedResponse|JsonResponse
+    {
+        $user = $this->userFromRightsCode($request, 'export');
+        if (! $user) {
+            return response()->json(['message' => 'Código inválido ou expirado.'], 422);
+        }
+        Cache::forget($this->accountCodeCacheKey($user, 'rights-export'));
+
+        return $this->exportResponse($user);
+    }
+
+    public function destroyWithRightsCode(
+        Request $request,
+        CloudinaryImageUploader $imageUploader,
+        CloudinaryVideoUploader $videoUploader,
+    ): JsonResponse {
+        $user = $this->userFromRightsCode($request, 'delete');
+        if (! $user) {
+            return response()->json(['message' => 'Código inválido ou expirado.'], 422);
+        }
+
+        return $this->deleteAccount($user, $imageUploader, $videoUploader);
+    }
+
+    private function userFromRightsCode(Request $request, string $action): ?User
+    {
+        $data = $request->validate([
+            'email' => ['required', 'email'],
+            'code' => ['required', 'string', 'digits:6'],
+        ]);
+
+        $user = User::where('email', $data['email'])->first();
+        if (! $user || ! $this->accountCodeMatches($user, 'rights-'.$action, $data['code'])) {
+            return null;
+        }
+
+        return $user;
     }
 
     public function destroy(
@@ -137,7 +251,7 @@ class AccountController extends Controller
         $passwordConfirmed = filled($data['password'] ?? null) && Hash::check($data['password'], $user->password);
         $codeConfirmed = $user->google_id
             && filled($data['deletion_code'] ?? null)
-            && $this->deletionCodeMatches($user, $data['deletion_code']);
+            && $this->accountCodeMatches($user, 'deletion', $data['deletion_code']);
         abort_unless(
             $passwordConfirmed || $codeConfirmed,
             422,
@@ -146,6 +260,14 @@ class AccountController extends Controller
                 : 'Confirme sua senha para excluir a conta.',
         );
 
+        return $this->deleteAccount($user, $imageUploader, $videoUploader);
+    }
+
+    private function deleteAccount(
+        User $user,
+        CloudinaryImageUploader $imageUploader,
+        CloudinaryVideoUploader $videoUploader,
+    ): JsonResponse {
         try {
             foreach ($user->videos()->get() as $video) {
                 if ($video->cloudinary_public_id) {
@@ -171,7 +293,10 @@ class AccountController extends Controller
             DB::table('sessions')->where('user_id', $user->id)->delete();
             DB::table('password_reset_tokens')->where('email', $user->email)->delete();
             Report::where('target_type', 'user')->where('target_id', $user->id)->delete();
-            Cache::forget($this->deletionCodeCacheKey($user));
+            Cache::forget($this->accountCodeCacheKey($user, 'deletion'));
+            Cache::forget($this->accountCodeCacheKey($user, 'credentials'));
+            Cache::forget($this->accountCodeCacheKey($user, 'rights-export'));
+            Cache::forget($this->accountCodeCacheKey($user, 'rights-delete'));
             $user->tokens()->delete();
             $user->delete();
         });
@@ -251,19 +376,41 @@ class AccountController extends Controller
         return response()->json(['message' => $data['accept'] ? 'Solicitação aceita.' : 'Solicitação recusada.']);
     }
 
-    private function deletionCodeCacheKey(User $user): string
+    private function issueAccountCode(User $user, string $purpose): void
     {
-        return 'account-deletion-code:'.$user->id;
+        $code = str_pad((string) random_int(0, 999999), 6, '0', STR_PAD_LEFT);
+        Cache::put($this->accountCodeCacheKey($user, $purpose), [
+            'hash' => $this->hashAccountCode($user, $purpose, $code),
+            'attempts' => 0,
+            'expires_at' => now()->addMinutes(self::DELETION_CODE_TTL_MINUTES)->timestamp,
+        ], now()->addMinutes(self::DELETION_CODE_TTL_MINUTES));
+
+        $user->notify($purpose === 'deletion'
+            ? new AccountDeletionCode($code, self::DELETION_CODE_TTL_MINUTES)
+            : new AccountAccessCode($code, $purpose, self::DELETION_CODE_TTL_MINUTES));
     }
 
-    private function hashDeletionCode(string $code): string
+    private function accountCodeCacheKey(User $user, string $purpose): string
     {
-        return hash_hmac('sha256', $code, (string) config('app.key'));
+        // A chave da exclusão logada é a mesma desde a Fase 1.
+        return $purpose === 'deletion'
+            ? 'account-deletion-code:'.$user->id
+            : 'account-code:'.$purpose.':'.$user->id;
     }
 
-    private function deletionCodeMatches(User $user, string $code): bool
+    private function hashAccountCode(User $user, string $purpose, string $code): string
     {
-        $cacheKey = $this->deletionCodeCacheKey($user);
+        // Vincula o hash à conta e à finalidade: código de uma ação não
+        // serve para outra, nem para outra conta. A exclusão logada
+        // mantém o formato da Fase 1 para não invalidar códigos em voo.
+        $material = $purpose === 'deletion' ? $code : $purpose.':'.$user->id.':'.$code;
+
+        return hash_hmac('sha256', $material, (string) config('app.key'));
+    }
+
+    private function accountCodeMatches(User $user, string $purpose, string $code): bool
+    {
+        $cacheKey = $this->accountCodeCacheKey($user, $purpose);
         $stored = Cache::get($cacheKey);
         if (! is_array($stored) || ! isset($stored['hash'], $stored['attempts'], $stored['expires_at'])) {
             return false;
@@ -273,7 +420,7 @@ class AccountController extends Controller
 
             return false;
         }
-        if (hash_equals((string) $stored['hash'], $this->hashDeletionCode($code))) {
+        if (hash_equals((string) $stored['hash'], $this->hashAccountCode($user, $purpose, $code))) {
             return true;
         }
 

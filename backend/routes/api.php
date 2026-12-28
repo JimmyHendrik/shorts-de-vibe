@@ -25,9 +25,20 @@ Route::prefix('auth')->group(function () {
     Route::post('/reset-password', [AuthController::class, 'resetPassword'])->middleware('throttle:auth-password-reset');
     Route::post('/complete-legal', [AuthController::class, 'completeLegalSetup'])->middleware('throttle:auth-register');
     Route::get('/reset-password/{token}', [AuthController::class, 'showResetForm'])->name('password.reset');
+    // Sem o middleware 'signed': a assinatura é conferida no controller
+    // para link inválido/expirado cair na tela do front com caminho de
+    // reenvio, em vez de uma página de erro crua.
     Route::get('/verify-email/{id}/{hash}', [AuthController::class, 'verifyEmail'])
-        ->middleware('signed')
         ->name('verification.verify');
+    Route::post('/email/resend-verification', [AuthController::class, 'resendVerification'])
+        ->middleware('throttle:auth-verification-public');
+    // Canal de direitos sem login (exportar/excluir com código por e-mail).
+    Route::post('/account/rights-code', [AccountController::class, 'requestRightsCode'])
+        ->middleware('throttle:account-rights-code');
+    Route::post('/account/rights/export', [AccountController::class, 'exportWithRightsCode'])
+        ->middleware('throttle:account-rights-use');
+    Route::delete('/account/rights', [AccountController::class, 'destroyWithRightsCode'])
+        ->middleware('throttle:account-rights-use');
     Route::middleware('auth:sanctum')->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
         Route::post('/logout', [AuthController::class, 'logout']);
@@ -43,6 +54,7 @@ Route::prefix('auth')->group(function () {
             Route::patch('/profile', [ProfileController::class, 'update']);
             Route::post('/profile/image', [ProfileController::class, 'uploadImage'])->middleware('throttle:uploads');
             Route::patch('/account/credentials', [AccountController::class, 'updateCredentials'])->middleware('throttle:account-sensitive');
+            Route::post('/account/credentials-code', [AccountController::class, 'requestCredentialsCode'])->middleware('throttle:account-sensitive');
             Route::get('/account/blocked-users', [AccountController::class, 'blockedUsers']);
             Route::get('/account/follow-requests', [AccountController::class, 'followRequests']);
             Route::post('/account/follow-requests/{followRequest}', [AccountController::class, 'decideFollowRequest']);

@@ -46,6 +46,34 @@ class AppServiceProvider extends ServiceProvider
             ];
         });
         RateLimiter::for('auth-verification', fn (Request $request) => Limit::perHour(3)->by((string) $request->user()->getAuthIdentifier()));
+        // Reenvio público de confirmação (e-mail + senha, sem token).
+        RateLimiter::for('auth-verification-public', function (Request $request): array {
+            $email = Str::lower(trim((string) $request->input('email')));
+
+            return [
+                Limit::perHour(5)->by('verify-public-ip:'.$request->ip()),
+                Limit::perHour(3)->by('verify-public-email:'.$email),
+            ];
+        });
+        // Canal de direitos sem login: pedir código tem freio forte contra
+        // inundar a caixa de e-mail de outra pessoa; usar o código tem
+        // freio próprio (o código em si trava após 5 tentativas erradas).
+        RateLimiter::for('account-rights-code', function (Request $request): array {
+            $email = Str::lower(trim((string) $request->input('email')));
+
+            return [
+                Limit::perHour(10)->by('rights-code-ip:'.$request->ip()),
+                Limit::perHour(5)->by('rights-code-email:'.$email),
+            ];
+        });
+        RateLimiter::for('account-rights-use', function (Request $request): array {
+            $email = Str::lower(trim((string) $request->input('email')));
+
+            return [
+                Limit::perHour(30)->by('rights-use-ip:'.$request->ip()),
+                Limit::perHour(20)->by('rights-use-email:'.$email),
+            ];
+        });
         // Rotas de conta sensíveis (exportar, credenciais, código de
         // exclusão e excluir): freio contra chute de senha/código.
         RateLimiter::for('account-sensitive', function (Request $request): array {
