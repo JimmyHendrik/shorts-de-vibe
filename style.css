@@ -2102,6 +2102,10 @@ emoji-picker.comment-emoji-picker[hidden] { display: none; }
     background: #050505;
 }
 body.video-detail-open .auth-modal.active { z-index: 1400; }
+/* Vídeo aberto (ex.: clicado no perfil) fica limpo, igual ao feed:
+   o menu lateral/inferior não pode ficar por cima dele. */
+body.video-detail-open .app-header,
+body.video-detail-open .app-footer { display: none !important; }
 .video-detail-overlay[hidden] { display: none; }
 .video-detail-content { position: relative; width: 100%; height: 100%; }
 .video-detail-card {
@@ -3315,6 +3319,11 @@ body.video-detail-open .auth-modal.active { z-index: 1400; }
     box-shadow: var(--shadow-pop);
 }
 .profile-settings-menu[hidden] { display: none; }
+/* O display grid/flex acima anularia o atributo hidden sem estas regras
+   (engrenagem e itens do menu apareciam no perfil de outro usuário). */
+.profile-settings[hidden],
+.profile-settings-menu button[hidden],
+#profile-playlists[hidden] { display: none; }
 .profile-settings-menu button {
     width: 100%;
     display: flex;

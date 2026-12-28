@@ -3534,7 +3534,7 @@ function renderizarPerfil(data) {
     profileCover.parentElement.classList.toggle('has-image', Boolean(user.cover_url));
     profileName.textContent = user.name || 'Vibe';
     profileUsername.textContent = `@${String(user.username || 'vibe').replace(/^@/, '')}`;
-    profileBio.textContent = user.bio || 'Adicione uma descrição ao seu perfil.';
+    profileBio.textContent = user.bio || (viewingOwnProfile ? 'Adicione uma descrição ao seu perfil.' : 'Sem descrição.');
     profileVideoCount.textContent = formatCount(user.videos_count);
     profileViewCount.textContent = formatCount(user.views_count);
     profileFollowerCount.textContent = formatCount(user.followers_count);
@@ -3557,6 +3557,7 @@ function renderizarPerfil(data) {
     profileFollow.textContent = user.is_following ? 'Seguindo' : user.follow_requested ? 'Solicitado' : 'Seguir';
     profileMessageButton.hidden = viewingOwnProfile;
     profileShare.hidden = false;
+    profilePlaylists.hidden = !viewingOwnProfile;
     profileTitle.textContent = viewingOwnProfile ? 'Meu perfil' : 'Perfil';
     profileTargetUserId = user.id;
     document.getElementById('profile-edit-name').value = user.name || '';
@@ -3596,7 +3597,7 @@ function renderizarPerfil(data) {
         empty.className = 'profile-empty';
         empty.textContent = profileActiveTab === 'favorites' ? 'Você ainda não salvou vídeos.'
             : profileActiveTab === 'drafts' ? 'Você ainda não tem rascunhos neste dispositivo.'
-                : 'Você ainda não publicou vídeos.';
+                : viewingOwnProfile ? 'Você ainda não publicou vídeos.' : 'Ainda não publicou vídeos.';
         profileVideos.appendChild(empty);
         return;
     }
@@ -3791,7 +3792,7 @@ async function abrirPerfil(tab = 'videos', userId = null) {
     });
     profileVideosTitle.textContent = tab === 'liked' ? 'Vídeos curtidos'
         : tab === 'favorites' ? 'Vídeos favoritos'
-            : tab === 'drafts' ? 'Rascunhos' : 'Meus vídeos';
+            : tab === 'drafts' ? 'Rascunhos' : viewingOwnProfile ? 'Meus vídeos' : 'Vídeos';
     try {
         const endpoint = viewingOwnProfile ? '/auth/profile' : `/users/${encodeURIComponent(userId)}`;
         const payload = await apiRequest(`${endpoint}?tab=${encodeURIComponent(tab)}`, { includeAuth: Boolean(authToken) });
