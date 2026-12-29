@@ -27,6 +27,7 @@
                 authorId: video.author?.id || null,
                 author: video.author || null,
                 isFollowing: Boolean(video.author?.is_following),
+                authorIsPrivate: Boolean(video.author?.is_private),
                 description: video.description || '',
                 location: video.location || '',
                 thumbnail_url: video.thumbnail_url || '',

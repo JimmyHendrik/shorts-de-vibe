@@ -18,6 +18,8 @@ const INTEREST_GROUPS = {
 };
 
 let commentsData = [];
+const velocidade = window.VibeVelocidade;
+let profileTargetIsPrivate = false;
 let commentReplyTarget = null;
 let commentsRequestId = 0;
 // Mantém o host da página para que a API use o mesmo endereço de loopback ou da rede.
@@ -318,6 +320,7 @@ function createVideoElement(data) {
         follow.type = 'button';
         follow.className = 'video-follow';
         follow.dataset.userId = String(data.authorId);
+        follow.dataset.privateAccount = data.authorIsPrivate ? 'true' : 'false';
         follow.textContent = data.isFollowing ? 'Seguindo' : 'Seguir';
         follow.setAttribute('aria-label', `${data.isFollowing ? 'Deixar de seguir' : 'Seguir'} ${data.user || 'usuário'}`);
         videoUser.append(user, follow);
@@ -410,6 +413,8 @@ function renderComments() {
         const commentItem = document.createElement('article');
         commentItem.className = 'comment-item';
         commentItem.classList.toggle('is-pinned', Boolean(comment.isPinned));
+        commentItem.classList.toggle('is-pending', Boolean(comment.pending));
+        commentItem.classList.toggle('is-failed', Boolean(comment.failed));
 
         const avatar = document.createElement('img');
         avatar.src = safeMediaUrl(comment.avatar) || 'img/vibe-mark.png';
@@ -436,6 +441,12 @@ function renderComments() {
             pinnedLabel.textContent = 'Fixado';
             meta.appendChild(pinnedLabel);
         }
+        if (comment.pending || comment.failed) {
+            const statusLabel = document.createElement('span');
+            statusLabel.className = comment.failed ? 'comment-send-status is-failed' : 'comment-send-status';
+            statusLabel.textContent = comment.failed ? 'Não enviado' : 'Enviando…';
+            meta.appendChild(statusLabel);
+        }
         const text = document.createElement('p');
         text.textContent = comment.text;
         content.append(meta, text);
@@ -461,6 +472,28 @@ function renderComments() {
             viewReplies.textContent = `Ver ${comment.repliesCount} resposta${comment.repliesCount === 1 ? '' : 's'}`;
             viewReplies.addEventListener('click', () => void carregarRespostas(comment, replies, viewReplies));
             actions.appendChild(viewReplies);
+        }
+        if (comment.failed) {
+            const retry = document.createElement('button');
+            retry.type = 'button';
+            retry.className = 'comment-retry';
+            retry.textContent = 'Tentar de novo';
+            retry.addEventListener('click', () => void reenviarComentario(comment));
+            const discard = document.createElement('button');
+            discard.type = 'button';
+            discard.textContent = 'Excluir';
+            discard.addEventListener('click', () => descartarComentario(comment));
+            actions.append(retry, discard);
+            content.append(actions, replies);
+            commentItem.append(avatar, content, reaction);
+            commentsList.appendChild(commentItem);
+            return;
+        }
+        if (comment.pending) {
+            content.append(replies);
+            commentItem.append(avatar, content, reaction);
+            commentsList.appendChild(commentItem);
+            return;
         }
         const reply = document.createElement('button');
         reply.type = 'button';
@@ -1484,12 +1517,14 @@ function prepararPublicacao(file) {
     publishModal.setAttribute('aria-hidden', 'false');
 }
 
-function atualizarProgressoPublicacao(percent, visible = true, label = 'Enviando vídeo…') {
+function atualizarProgressoPublicacao(percent, visible = true, label = 'Enviando vídeo…', { processando = false } = {}) {
     const value = Math.max(0, Math.min(100, Math.round(percent)));
     publishProgress.hidden = !visible;
     publishContent.inert = visible;
+    publishProgress.classList.toggle('is-processing', visible && processando);
     publishProgressCircle.style.setProperty('--progress', `${value}%`);
-    publishProgressValue.textContent = `${value}%`;
+    // Processando: sem % parado em 100 — o círculo gira e o texto diz a etapa.
+    publishProgressValue.textContent = processando ? '…' : `${value}%`;
     publishProgressLabel.textContent = label;
 }
 
@@ -2931,6 +2966,56 @@ function showEmptyFeed(message) {
     container.replaceChildren(emptyMessage);
 }
 
+// Esqueleto pulsante no formato do conteúdo que está carregando.
+// O invólucro anuncia o carregamento uma vez (role=status); os blocos
+// são decorativos (aria-hidden) e somem quando o conteúdo real entra.
+function criarEsqueleto(tipo, rotulo) {
+    const wrapper = document.createElement('div');
+    wrapper.className = `skeleton-wrap skeleton-${tipo}`;
+    wrapper.setAttribute('role', 'status');
+    wrapper.setAttribute('aria-label', rotulo);
+    wrapper.setAttribute('aria-busy', 'true');
+    const bloco = (classe) => {
+        const element = document.createElement('div');
+        element.className = `skeleton-block ${classe}`;
+        element.setAttribute('aria-hidden', 'true');
+        return element;
+    };
+    if (tipo === 'feed') {
+        const info = document.createElement('div');
+        info.className = 'skeleton-feed-info';
+        info.append(bloco('skeleton-line skeleton-line-short'), bloco('skeleton-line'));
+        const acoes = document.createElement('div');
+        acoes.className = 'skeleton-feed-actions';
+        acoes.append(bloco('skeleton-circle'), bloco('skeleton-circle'), bloco('skeleton-circle'), bloco('skeleton-circle'));
+        wrapper.append(info, acoes);
+    } else if (tipo === 'grade') {
+        for (let i = 0; i < 9; i += 1) wrapper.appendChild(bloco('skeleton-cell'));
+    } else if (tipo === 'comentarios') {
+        for (let i = 0; i < 4; i += 1) {
+            const linha = document.createElement('div');
+            linha.className = 'skeleton-comment';
+            const textos = document.createElement('div');
+            textos.className = 'skeleton-comment-lines';
+            textos.append(bloco('skeleton-line skeleton-line-short'), bloco('skeleton-line'), bloco('skeleton-line skeleton-line-medium'));
+            linha.append(bloco('skeleton-avatar'), textos);
+            wrapper.appendChild(linha);
+        }
+    } else { // linhas: notificações, playlists, histórico, moderação
+        for (let i = 0; i < 5; i += 1) {
+            const linha = document.createElement('div');
+            linha.className = 'skeleton-row';
+            linha.append(bloco('skeleton-avatar'), bloco('skeleton-line'));
+            wrapper.appendChild(linha);
+        }
+    }
+    return wrapper;
+}
+
+function mostrarEsqueleto(alvo, tipo, rotulo) {
+    alvo.replaceChildren(criarEsqueleto(tipo, rotulo));
+}
+
 function showTextMessage(target, message) {
     const messageElement = document.createElement('p');
     messageElement.className = 'notifications-empty';
@@ -2982,6 +3067,9 @@ async function loadInitialFeed(mode = feedMode, { randomize = false } = {}) {
     feedMode = mode;
     isLoadingFeed = true;
     setFeedStatus('Carregando vídeos.');
+    if (!container.querySelector('.video-container')) {
+        mostrarEsqueleto(container, 'feed', 'Carregando vídeos');
+    }
 
     try {
         const payload = await fetchFeedPage(null, { feed: feedMode });
@@ -3059,6 +3147,9 @@ async function loadMoreFeed() {
 
     isLoadingFeed = true;
     setFeedStatus('Carregando mais vídeos.');
+    const esqueletoMais = criarEsqueleto('feed', 'Carregando mais vídeos');
+    esqueletoMais.classList.add('skeleton-feed-more');
+    container.appendChild(esqueletoMais);
 
     try {
         const payload = await fetchFeedPage(nextFeedUrl);
@@ -3078,6 +3169,7 @@ async function loadMoreFeed() {
         console.error(error);
         setFeedStatus('Não foi possível carregar mais vídeos.', { visible: true });
     } finally {
+        esqueletoMais.remove();
         isLoadingFeed = false;
     }
 }
@@ -3345,12 +3437,26 @@ function renderizarMensagensDiretas(messages) {
     messages.forEach(message => {
         const item = window.document.createElement('article');
         const isOwnMessage = String(message.sender_id ?? message.sender?.id ?? '') === String(authenticatedUser?.id ?? '');
-        item.className = `direct-message${isOwnMessage ? ' is-own-message' : ''}`;
+        item.className = `direct-message${isOwnMessage ? ' is-own-message' : ''}${message.pending ? ' is-pending' : ''}${message.failed ? ' is-failed' : ''}`;
         const author = window.document.createElement('strong');
         author.textContent = isOwnMessage ? 'Você' : `@${message.sender?.username || directMessageRecipientUsername()}`;
         const body = window.document.createElement('p');
         body.textContent = String(message.body || message.content || message.text || '');
         item.append(author, body);
+        if (message.pending || message.failed) {
+            const status = window.document.createElement('span');
+            status.className = message.failed ? 'direct-message-status is-failed' : 'direct-message-status';
+            status.textContent = message.failed ? 'Não enviado' : 'Enviando…';
+            item.appendChild(status);
+            if (message.failed) {
+                const retry = window.document.createElement('button');
+                retry.type = 'button';
+                retry.className = 'direct-message-retry';
+                retry.textContent = 'Tentar de novo';
+                retry.addEventListener('click', () => void reenviarMensagemDireta(message));
+                item.appendChild(retry);
+            }
+        }
         if (!isOwnMessage && message.id) {
             const reportButton = window.document.createElement('button');
             reportButton.type = 'button';
@@ -3471,51 +3577,85 @@ function fecharMensagensDiretas() {
 
 async function enviarMensagemDireta() {
     const body = directMessageInput.value.trim();
-    if (!body || !directMessageRecipientId || !authenticatedUser || directMessageSend.disabled) return;
+    if (!body || !directMessageRecipientId || !authenticatedUser) return;
     const recipientId = directMessageRecipientId;
-    const requestId = directMessageRequestId;
     const message = {
+        id: velocidade.idTemporario('dm'),
         sender_id: authenticatedUser.id,
         recipient_id: recipientId,
         body,
         created_at: new Date().toISOString(),
+        pending: true,
     };
-    directMessageSend.disabled = true;
+    directMessageInput.value = '';
     directMessagesStatus.textContent = '';
+    directMessageThread = [...directMessageThread, message];
+    renderizarMensagensDiretas(directMessageThread);
+    await entregarMensagemDireta(message, recipientId);
+}
+
+async function reenviarMensagemDireta(message) {
+    if (message.pending) return;
+    message.pending = true;
+    message.failed = false;
+    renderizarMensagensDiretas(directMessageThread);
+    await entregarMensagemDireta(message, String(message.recipient_id));
+}
+
+async function entregarMensagemDireta(message, recipientId) {
+    const requestId = directMessageRequestId;
+    const aindaNaConversa = () => requestId === directMessageRequestId
+        && String(directMessageRecipientId) === String(recipientId);
     try {
         const apiRecipientId = /^\d+$/.test(recipientId) ? Number(recipientId) : recipientId;
         const payload = await apiRequest('/messages', {
             method: 'POST',
-            body: { recipient_id: apiRecipientId, body },
+            body: { recipient_id: apiRecipientId, body: message.body },
         });
         const savedMessage = { ...message, ...(payload?.data?.message || payload?.data || payload?.message || {}) };
+        delete savedMessage.pending;
+        delete savedMessage.failed;
         saveLocalDirectMessage(recipientId, savedMessage);
-        if (requestId !== directMessageRequestId) return;
-        directMessageThread = [...directMessageThread, savedMessage];
-        directMessageInput.value = '';
+        if (!aindaNaConversa()) return;
+        directMessageThread = velocidade.reconciliarOtimista(directMessageThread, message.id, savedMessage);
         directMessagesStatus.textContent = '';
         renderizarMensagensDiretas(directMessageThread);
     } catch (error) {
         if (error.status === 401) {
+            message.pending = false;
+            message.failed = true;
+            if (aindaNaConversa()) renderizarMensagensDiretas(directMessageThread);
             directMessagesStatus.textContent = 'Sua sessão expirou. Entre novamente para enviar mensagens.';
             limparSessao();
             return;
         }
         if (!isOptionalIntegrationError(error)) {
-            directMessagesStatus.textContent = error.message || 'Não foi possível enviar esta mensagem.';
+            message.pending = false;
+            message.failed = true;
+            if (aindaNaConversa()) {
+                renderizarMensagensDiretas(directMessageThread);
+                directMessagesStatus.textContent = error.message || 'Não foi possível enviar esta mensagem.';
+            }
             return;
         }
-        if (!saveLocalDirectMessage(recipientId, message)) {
-            directMessagesStatus.textContent = 'Não foi possível salvar a mensagem neste dispositivo.';
+        // Ambiente sem API de mensagens: mantém o comportamento atual de
+        // salvar só neste dispositivo, agora sem estado "enviando".
+        const localMessage = { ...message };
+        delete localMessage.pending;
+        delete localMessage.failed;
+        if (!saveLocalDirectMessage(recipientId, localMessage)) {
+            message.pending = false;
+            message.failed = true;
+            if (aindaNaConversa()) {
+                renderizarMensagensDiretas(directMessageThread);
+                directMessagesStatus.textContent = 'Não foi possível salvar a mensagem neste dispositivo.';
+            }
             return;
         }
-        if (requestId !== directMessageRequestId) return;
-        directMessageThread = [...directMessageThread, message];
-        directMessageInput.value = '';
+        if (!aindaNaConversa()) return;
+        directMessageThread = velocidade.reconciliarOtimista(directMessageThread, message.id, localMessage);
         directMessagesStatus.textContent = 'Mensagem salva apenas neste dispositivo.';
         renderizarMensagensDiretas(directMessageThread);
-    } finally {
-        directMessageSend.disabled = false;
     }
 }
 
@@ -3538,6 +3678,7 @@ function renderizarPerfil(data) {
     profileVideoCount.textContent = formatCount(user.videos_count);
     profileViewCount.textContent = formatCount(user.views_count);
     profileFollowerCount.textContent = formatCount(user.followers_count);
+    profileFollowerCount.dataset.count = String(Number(user.followers_count) || 0);
     profileFollowingCount.textContent = formatCount(user.following_count);
     const stats = user.stats || {};
     profileStatLikes.textContent = formatCount(stats.likes || 0);
@@ -3559,6 +3700,7 @@ function renderizarPerfil(data) {
     profileShare.hidden = false;
     profileTitle.textContent = viewingOwnProfile ? 'Meu perfil' : 'Perfil';
     profileTargetUserId = user.id;
+    profileTargetIsPrivate = Boolean(user.is_private);
     document.getElementById('profile-edit-name').value = user.name || '';
     document.getElementById('profile-edit-username').value = user.username || '';
     document.getElementById('profile-edit-bio').value = user.bio || '';
@@ -3792,6 +3934,7 @@ async function abrirPerfil(tab = 'videos', userId = null) {
     profileVideosTitle.textContent = tab === 'liked' ? 'Vídeos curtidos'
         : tab === 'favorites' ? 'Vídeos favoritos'
             : tab === 'drafts' ? 'Rascunhos' : 'Meus vídeos';
+    mostrarEsqueleto(profileVideos, 'grade', 'Carregando vídeos do perfil');
     try {
         const endpoint = viewingOwnProfile ? '/auth/profile' : `/users/${encodeURIComponent(userId)}`;
         const payload = await apiRequest(`${endpoint}?tab=${encodeURIComponent(tab)}`, { includeAuth: Boolean(authToken) });
@@ -3832,6 +3975,12 @@ async function abrirPerfil(tab = 'videos', userId = null) {
         } else {
             profileError.textContent = error.message || 'Não foi possível carregar o perfil.';
             profileError.hidden = false;
+            if (profileVideos.querySelector('.skeleton-wrap')) {
+                const empty = document.createElement('p');
+                empty.className = 'profile-empty';
+                empty.textContent = 'Não foi possível carregar os vídeos.';
+                profileVideos.replaceChildren(empty);
+            }
         }
     }
 }
@@ -3889,13 +4038,24 @@ async function alternarSeguirPerfil() {
         solicitarAutenticacao('Entre para seguir este perfil.');
         return;
     }
-    const following = ['Seguindo', 'Solicitado'].includes(profileFollow.textContent);
+    const rotuloAnterior = profileFollow.textContent;
+    const seguindo = ['Seguindo', 'Solicitado'].includes(rotuloAnterior);
+    const otimista = velocidade.estadoSeguirOtimista(rotuloAnterior, profileTargetIsPrivate);
+    const seguidoresAnteriores = profileFollowerCount.textContent;
+    profileFollow.textContent = otimista.rotulo;
+    const seguidoresBrutos = Number(profileFollowerCount.dataset.count) || 0;
+    if (otimista.deltaSeguidores !== 0) {
+        profileFollowerCount.textContent = formatCount(Math.max(0, seguidoresBrutos + otimista.deltaSeguidores));
+    }
     profileFollow.disabled = true;
     try {
-        const payload = await apiRequest(`/users/${profileTargetUserId}/follow`, { method: following ? 'DELETE' : 'PUT' });
+        const payload = await apiRequest(`/users/${profileTargetUserId}/follow`, { method: seguindo ? 'DELETE' : 'PUT' });
         profileFollow.textContent = payload.data.following ? 'Seguindo' : payload.data.requested ? 'Solicitado' : 'Seguir';
         profileFollowerCount.textContent = formatCount(payload.data.followers_count);
+        profileFollowerCount.dataset.count = String(Number(payload.data.followers_count) || 0);
     } catch (error) {
+        profileFollow.textContent = rotuloAnterior;
+        profileFollowerCount.textContent = seguidoresAnteriores;
         profileError.textContent = error.message || 'Não foi possível atualizar o perfil.';
         profileError.hidden = false;
     } finally {
@@ -3909,7 +4069,11 @@ async function alternarSeguirNoFeed(button) {
         solicitarAutenticacao('Entre para seguir este usuário.');
         return;
     }
-    const seguindo = ['Seguindo', 'Solicitado'].includes(button.textContent);
+    const rotuloAnterior = button.textContent;
+    const seguindo = ['Seguindo', 'Solicitado'].includes(rotuloAnterior);
+    const otimista = velocidade.estadoSeguirOtimista(rotuloAnterior, button.dataset.privateAccount === 'true');
+    button.textContent = otimista.rotulo;
+    button.setAttribute('aria-label', `${otimista.seguindo ? 'Deixar de seguir' : 'Seguir'} usuário`);
     button.disabled = true;
     try {
         const payload = await apiRequest(`/users/${button.dataset.userId}/follow`, { method: seguindo ? 'DELETE' : 'PUT' });
@@ -3920,6 +4084,8 @@ async function alternarSeguirNoFeed(button) {
         const item = feedVideos.find(videoData => String(videoData.id) === String(video?.dataset.videoId));
         if (item) item.isFollowing = novoEstado;
     } catch (error) {
+        button.textContent = rotuloAnterior;
+        button.setAttribute('aria-label', `${seguindo ? 'Deixar de seguir' : 'Seguir'} usuário`);
         if (error.status === 401) {
             limparSessao();
             solicitarAutenticacao('Sua sessão expirou. Entre novamente para seguir.');
@@ -3998,13 +4164,14 @@ async function abrirPlaylists(video = null) {
 
 async function carregarPlaylists() {
     document.getElementById('playlists-title').textContent = 'Minhas playlists';
-    playlistsList.replaceChildren();
+    mostrarEsqueleto(playlistsList, 'linhas', 'Carregando playlists');
     try {
         const payload = await apiRequest('/playlists');
         if (!payload.data.length) {
             playlistsList.innerHTML = '<p class="notifications-empty">Crie sua primeira playlist.</p>';
             return;
         }
+        playlistsList.replaceChildren();
         payload.data.forEach(playlist => {
         const item = document.createElement('div');
         item.className = `playlist-item${playlistVideoTarget ? '' : ' is-browseable'}`;
@@ -4050,7 +4217,7 @@ async function carregarPlaylists() {
 }
 
 async function abrirDetalhePlaylist(playlistId, playlistName) {
-    playlistsList.innerHTML = '<p class="notifications-empty">Carregando vídeos...</p>';
+    mostrarEsqueleto(playlistsList, 'grade', 'Carregando vídeos da playlist');
     document.getElementById('playlists-title').textContent = playlistName;
     try {
         const payload = await apiRequest(`/playlists/${playlistId}`);
@@ -4151,7 +4318,7 @@ async function abrirNotificacoes(onlyMentions = false) {
     if (notificationTabModeration) {
         notificationTabModeration.hidden = !authenticatedUser || authenticatedUser.is_moderator !== true;
     }
-    notificationsList.innerHTML = '<p class="notifications-empty">Carregando notificações...</p>';
+    mostrarEsqueleto(notificationsList, 'linhas', 'Carregando notificações');
     try {
         const payload = await apiRequest('/notifications');
         notificationsList.replaceChildren();
@@ -4202,7 +4369,7 @@ notificationsList.addEventListener('click', event => {
 });
 
 async function carregarHistoricoVisualizacoes() {
-    notificationsList.innerHTML = '<p class="notifications-empty">Carregando histórico...</p>';
+    mostrarEsqueleto(notificationsList, 'linhas', 'Carregando histórico');
     try {
         const payload = await apiRequest('/history/videos');
         notificationsList.replaceChildren();
@@ -4222,7 +4389,7 @@ async function carregarHistoricoVisualizacoes() {
 }
 
 async function carregarModeracao() {
-    notificationsList.innerHTML = '<p class="notifications-empty">Carregando denúncias...</p>';
+    mostrarEsqueleto(notificationsList, 'linhas', 'Carregando denúncias');
     try {
         const payload = await apiRequest('/moderation/reports');
         notificationsList.replaceChildren();
@@ -5469,7 +5636,8 @@ async function abrirComentarios(video) {
         return;
     }
 
-    commentsTitle.textContent = 'Carregando comentários...';
+    commentsTitle.textContent = 'Comentários';
+    mostrarEsqueleto(commentsList, 'comentarios', 'Carregando comentários');
     try {
         await carregarComentarios(activeVideoId, requestId);
     } catch (error) {
@@ -5738,33 +5906,85 @@ async function adicionarComentario() {
         return;
     }
 
-    sendComment.disabled = true;
+    // Otimista: o comentário aparece na hora com "Enviando…"; a resposta
+    // do servidor substitui o temporário pelo id real, sem duplicar.
+    const username = authenticatedUser.username || authenticatedUser.name || 'vibe';
+    const comment = {
+        id: velocidade.idTemporario('comentario'),
+        authorId: authenticatedUser.id || null,
+        user: username.startsWith('@') ? username : `@${username}`,
+        avatar: authenticatedUser.avatar_url || '',
+        text: texto,
+        parentId: commentReplyTarget,
+        repliesCount: 0,
+        likesCount: 0,
+        isPinned: false,
+        createdAt: new Date().toISOString(),
+        pending: true,
+        videoId: activeVideoId,
+    };
+    commentsData.unshift(comment);
+    renderComments();
+    updateCommentsTitle();
+    ajustarContadorComentarios(1);
+    commentInput.value = '';
+    commentReplyTarget = null;
+    commentInput.placeholder = 'Adicionar comentário...';
+    commentsList.scrollTop = 0;
+    await entregarComentario(comment);
+}
+
+function ajustarContadorComentarios(delta) {
+    const counter = activeVideoElement?.parentElement.querySelector('.sidebar-icon.comment span');
+    if (!counter) return;
+    updateCommentsCounter(activeVideoElement, (Number(counter.dataset.count) || 0) + delta);
+}
+
+async function reenviarComentario(comment) {
+    if (comment.pending) return;
+    comment.pending = true;
+    comment.failed = false;
+    renderComments();
+    await entregarComentario(comment);
+}
+
+function descartarComentario(comment) {
+    commentsData = commentsData.filter(item => String(item.id) !== String(comment.id));
+    renderComments();
+    updateCommentsTitle();
+    ajustarContadorComentarios(-1);
+}
+
+async function entregarComentario(comment) {
+    const videoId = comment.videoId || activeVideoId;
+    const aindaNesteVideo = () => String(activeVideoId) === String(videoId)
+        && commentsData.some(item => String(item.id) === String(comment.id));
     try {
-        const payload = await apiRequest(`/videos/${activeVideoId}/comments`, {
+        const payload = await apiRequest(`/videos/${videoId}/comments`, {
             method: 'POST',
-            body: { body: texto, parent_id: commentReplyTarget },
+            body: { body: comment.text, parent_id: comment.parentId },
         });
-        commentsData.unshift(normalizeApiComment(payload.data));
+        if (!aindaNesteVideo()) return;
+        const confirmado = normalizeApiComment(payload.data);
+        const jaExistia = commentsData.some(item => String(item.id) === String(confirmado.id));
+        commentsData = velocidade.reconciliarOtimista(commentsData, comment.id, confirmado);
+        if (jaExistia) ajustarContadorComentarios(-1);
         renderComments();
         updateCommentsTitle();
-        updateCommentsCounter(activeVideoElement, Number(
-            activeVideoElement.parentElement.querySelector('.sidebar-icon.comment span').dataset.count,
-        ) + 1);
-        commentInput.value = '';
-        commentReplyTarget = null;
-        commentInput.placeholder = 'Adicionar comentário...';
-        commentsList.scrollTop = 0;
     } catch (error) {
+        comment.pending = false;
+        comment.failed = true;
+        if (aindaNesteVideo()) {
+            renderComments();
+            updateCommentsTitle();
+        }
         if (error.status === 401) {
             limparSessao();
             solicitarAutenticacao('Sua sessão expirou. Entre novamente para comentar.');
-        }
-        else {
+        } else {
             console.error(error);
-            setFeedStatus('Não foi possível publicar o comentário. Tente novamente.', { visible: true });
+            setFeedStatus('Não foi possível publicar o comentário. Ele ficou marcado na lista para tentar de novo.', { visible: true });
         }
-    } finally {
-        sendComment.disabled = false;
     }
 }
 
@@ -6017,13 +6237,18 @@ function enviarArquivoComProgresso(formData) {
         request.timeout = 10 * 60 * 1000;
         request.setRequestHeader('Accept', 'application/json');
         if (authToken) request.setRequestHeader('Authorization', `Bearer ${authToken}`);
+        const medidorEta = velocidade.criarMedidorEta();
         request.upload.addEventListener('progress', event => {
             if (!event.lengthComputable) return;
             const uploaded = event.loaded >= event.total;
+            const { percent, etaTexto } = medidorEta.registrar(event.loaded, event.total);
             atualizarProgressoPublicacao(
-                (event.loaded / event.total) * 100,
+                percent,
                 true,
-                uploaded ? 'Processando vídeo no servidor…' : 'Enviando vídeo…',
+                uploaded
+                    ? 'Processando vídeo no servidor…'
+                    : `Enviando vídeo…${etaTexto ? ` ${etaTexto}` : ''}`,
+                { processando: uploaded },
             );
         });
         request.addEventListener('error', () => reject(new Error('Não foi possível enviar o vídeo.')));
@@ -6076,7 +6301,7 @@ async function publicarVideo(file, metadata = {}) {
             cloudinary_public_id: uploadPayload.data.cloudinary_public_id,
             thumbnail_public_id: uploadPayload.data.thumbnail_public_id || null,
         };
-        atualizarProgressoPublicacao(100, true, 'Finalizando publicação…');
+        atualizarProgressoPublicacao(100, true, 'Finalizando publicação…', { processando: true });
 
         await apiRequest('/videos', {
             method: 'POST',
