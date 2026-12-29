@@ -95,6 +95,13 @@ class ProfileController extends Controller
                 'following_user_ids',
                 $viewer->following()->pluck('users.id')->flip()->all(),
             );
+            $request->attributes->set(
+                'follow_requested_user_ids',
+                DB::table('follow_requests')
+                    ->where('requester_id', $viewer->id)
+                    ->where('status', 'pending')
+                    ->pluck('requested_id')->flip()->all(),
+            );
         }
         $tab = $request->string('tab', 'videos')->toString();
         if (! $includePrivate) $tab = 'videos';
