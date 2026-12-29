@@ -1,7 +1,7 @@
-const CACHE_NAME = 'vibe-shell-v7';
+const CACHE_NAME = 'vibe-shell-v8';
 const APP_SHELL = [
   './', './index.html', './style.css', './vibe-design.css', './vibe-glass.css',
-  './script.js', './ui-helpers.js', './api-client.js', './feed-client.js',
+  './script.js', './velocidade.js', './ui-helpers.js', './api-client.js', './feed-client.js',
   './video-ui.js', './auth-form.js', './demo-data.js', './comments-drag.js',
   './emoji-picker/init.js', './emoji-picker/vendor/index.js',
   './emoji-picker/vendor/picker.js', './emoji-picker/vendor/database.js',
