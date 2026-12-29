@@ -2,6 +2,7 @@
 
 namespace App\Http\Resources;
 
+use App\Services\CloudinaryVideoUploader;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -19,9 +20,10 @@ class VideoResource extends JsonResource
             'id' => $this->id,
             'description' => $this->description,
             'location' => $this->location,
-            // Entrega um formato H.264/AAC otimizado para reprodução progressiva
-            // em navegadores, inclusive para vídeos cortados que chegam em WebM.
-            'video_url' => $this->optimizedPlaybackUrl($this->video_url),
+            // Entrega a derivada única de reprodução (H.264/AAC, até 1080p),
+            // inclusive para vídeos antigos salvos com a transformação
+            // anterior, sem limite de resolução.
+            'video_url' => CloudinaryVideoUploader::playbackUrl($this->video_url),
             'thumbnail_url' => $this->thumbnail_url,
             'duration_seconds' => $this->duration_seconds,
             'visibility' => $this->visibility,
@@ -50,23 +52,6 @@ class VideoResource extends JsonResource
             ],
             'created_at' => $this->created_at,
         ];
-    }
-
-    private function optimizedPlaybackUrl(?string $url): ?string
-    {
-        if (! $url || ! str_contains($url, 'res.cloudinary.com') || ! str_contains($url, '/video/upload/')) {
-            return $url;
-        }
-
-        if (str_contains($url, 'f_mp4') || str_contains($url, 'vc_h264')) {
-            return $url;
-        }
-
-        return str_replace(
-            '/video/upload/',
-            '/video/upload/f_mp4,vc_h264,ac_aac,q_auto/',
-            $url,
-        );
     }
 
     private function followingStatus(Request $request): bool
