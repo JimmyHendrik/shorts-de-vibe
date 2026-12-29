@@ -416,6 +416,61 @@ video {
     text-shadow: 0 1px 3px rgba(0, 0, 0, .85);
 }
 
+/* Foto do autor acima do coração, com "+" de seguir sobreposto (TikTok). */
+.author-action {
+    position: relative;
+    width: 48px;
+    height: 48px;
+    margin: 0 0 20px;
+    flex: 0 0 auto;
+}
+.author-avatar {
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    border: 2px solid #fff;
+    border-radius: 50%;
+    overflow: hidden;
+    background: #0b0b10;
+    cursor: pointer;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, .35);
+    transition: transform .15s ease;
+}
+.author-avatar:hover { transform: scale(1.05); }
+.author-avatar img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+.author-follow-plus {
+    position: absolute;
+    left: 50%;
+    bottom: -9px;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    transform: translateX(-50%);
+    border: 0;
+    border-radius: 50%;
+    background: var(--color-heart, #fe2c55);
+    color: #fff;
+    font-size: 14px;
+    line-height: 1;
+    cursor: pointer;
+    box-shadow: 0 3px 10px rgba(0, 0, 0, .35);
+}
+.author-follow-plus[data-state="requested"] { background: #8a8f98; }
+.author-follow-plus[hidden] { display: none; }
+.author-follow-plus:disabled { opacity: .6; cursor: default; }
+.author-avatar:focus-visible,
+.author-follow-plus:focus-visible {
+    outline: 3px solid var(--color-cyan);
+    outline-offset: 2px;
+}
+
 .video-container.media-unavailable {
     display: none;
 }
@@ -507,7 +562,8 @@ button.sidebar-icon:focus-visible,
     color: var(--color-heart);
 }
 
-/* Landscape uploads use a centered 16:9 frame with black letterboxing. */
+/* Vídeo horizontal: quadro centrado na proporção real do arquivo
+   (--video-ratio vem do loadedmetadata; 16/9 é só o padrão inicial). */
 .video-container.landscape-video-container video {
     position: absolute;
     top: 50%;
@@ -515,7 +571,7 @@ button.sidebar-icon:focus-visible,
     width: 100%;
     height: auto;
     max-height: 100%;
-    aspect-ratio: 16 / 9;
+    aspect-ratio: var(--video-ratio, 16 / 9);
     object-fit: contain;
     transform: translateY(-50%);
     background: #000;
@@ -525,7 +581,10 @@ button.sidebar-icon:focus-visible,
 @media (min-width: 640px) {
     :root { --max-width: 760px; }
     .video-container {
-        flex-basis: calc(100% - 112px);
+        /* flex column: flex-basis é altura. 100% - 16px + margens de 8px
+           fecha a tela exata; os 112px são só da largura (coluna fora do
+           quadro), senão o próximo vídeo aparece embaixo no tablet. */
+        flex-basis: calc(100% - 16px);
         width: calc(100% - 112px);
         margin-right: 104px;
         overflow: visible;
@@ -1468,11 +1527,16 @@ button.sidebar-icon:focus-visible,
     border: 0;
     border-radius: 16px;
 }
-.landscape-video-container .video-info {
+/* Especificidade maior que as regras .videos-container .progress-bar
+   (bottom fixo) que vêm depois e descolavam a barra do vídeo horizontal. */
+.videos-container .landscape-video-container .video-info {
     bottom: calc(var(--media-offset-bottom, 0px) + 12px);
 }
-.landscape-video-container .progress-bar {
+.videos-container .landscape-video-container .progress-bar {
     bottom: var(--media-offset-bottom, 0px);
+}
+.videos-container .landscape-video-container .progress-time {
+    bottom: calc(var(--media-offset-bottom, 0px) + 13px);
 }
 .landscape-video-container .audio-control {
     top: var(--audio-top-offset, 40px);
@@ -2173,6 +2237,19 @@ body.video-detail-open .auth-modal.active { z-index: 1400; }
     color: #292a31;
 }
 .video-detail-panel .sidebar-icon span { color: #5a5b63; }
+/* No painel a coluna vira linha: foto do tamanho dos ícones, sem margem
+   de coluna; o "+" continua sobreposto embaixo da foto. */
+.video-detail-panel .author-action {
+    width: 40px;
+    height: 40px;
+    margin: 0;
+}
+.video-detail-panel .author-avatar {
+    width: 40px;
+    height: 40px;
+    border-color: #e3e3e8;
+    box-shadow: none;
+}
 .video-detail-tabs {
     display: flex;
     min-height: 48px;
@@ -2302,6 +2379,29 @@ body.video-detail-open .auth-modal.active { z-index: 1400; }
 .video-detail-card .progress-bar { right: calc(var(--detail-panel-width) + 10px); bottom: 16px; left: 16px; width: auto; }
 .video-detail-card .progress-time { right: calc(var(--detail-panel-width) + 18px); bottom: 28px; left: auto; }
 
+/* Com a proporção real conhecida, a área do vídeo no detalhe tem o tamanho
+   exato do quadro (limitada à área fora do painel), centrada, com a barra
+   colada na base do vídeo e o fundo preto em volta — sem faixa morta. */
+.video-detail-card.has-video-ratio > video {
+    top: 50%;
+    left: calc((100% - var(--detail-panel-width)) / 2);
+    width: min(calc(100% - var(--detail-panel-width)), calc(100dvh * var(--video-ratio-num, 0.5625)));
+    height: auto;
+    aspect-ratio: var(--video-ratio, 9 / 16);
+    transform: translate(-50%, -50%);
+}
+.video-detail-card.has-video-ratio .progress-bar {
+    left: calc((100% - var(--detail-panel-width)) / 2);
+    right: auto;
+    width: min(calc(100% - var(--detail-panel-width)), calc(100dvh * var(--video-ratio-num, 0.5625)));
+    bottom: calc((100dvh - min(100dvh, calc((100vw - var(--detail-panel-width)) / var(--video-ratio-num, 0.5625)))) / 2 + 2px);
+    transform: translateX(-50%);
+}
+.video-detail-card.has-video-ratio .progress-time {
+    right: calc(var(--detail-panel-width) + (100% - var(--detail-panel-width) - min(calc(100% - var(--detail-panel-width)), calc(100dvh * var(--video-ratio-num, 0.5625)))) / 2 + 8px);
+    bottom: calc((100dvh - min(100dvh, calc((100vw - var(--detail-panel-width)) / var(--video-ratio-num, 0.5625)))) / 2 + 15px);
+}
+
 @media (max-width: 760px) {
     .video-detail-overlay { --detail-panel-height: 54dvh; }
     .video-detail-card > video { width: 100%; height: 46dvh; object-fit: contain; }
@@ -2310,6 +2410,8 @@ body.video-detail-open .auth-modal.active { z-index: 1400; }
     .video-detail-panel .video-user p { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
     .video-detail-panel > .video-sidebar { gap: 10px; padding: 0 12px 8px; }
     .video-detail-panel .sidebar-icon { width: 36px; height: 36px; }
+    .video-detail-panel .author-action,
+    .video-detail-panel .author-avatar { width: 36px; height: 36px; }
     .video-detail-tabs { min-height: 40px; }
     .video-detail-overlay .comments-modal { inset: auto 0 0; width: 100%; height: calc(var(--detail-panel-height) - 174px); }
     .video-detail-overlay .comments-header { min-height: 34px; }
@@ -2320,6 +2422,22 @@ body.video-detail-open .auth-modal.active { z-index: 1400; }
     .video-detail-navigation button:last-child { top: calc(18dvh + 50px); }
     .video-detail-card .progress-bar { right: 12px; bottom: calc(var(--detail-panel-height) + 8px); left: 12px; }
     .video-detail-card .progress-time { right: 16px; bottom: calc(var(--detail-panel-height) + 20px); }
+    /* Mobile: quadro exato centrado na área acima do painel (46dvh). */
+    .video-detail-card.has-video-ratio > video {
+        top: 23dvh;
+        left: 50%;
+        width: min(100%, calc(46dvh * var(--video-ratio-num, 0.5625)));
+    }
+    .video-detail-card.has-video-ratio .progress-bar {
+        left: 50%;
+        right: auto;
+        width: min(100%, calc(46dvh * var(--video-ratio-num, 0.5625)));
+        bottom: calc(var(--detail-panel-height) + (46dvh - min(46dvh, calc(100vw / var(--video-ratio-num, 0.5625)))) / 2 + 2px);
+    }
+    .video-detail-card.has-video-ratio .progress-time {
+        right: calc((100% - min(100%, calc(46dvh * var(--video-ratio-num, 0.5625)))) / 2 + 8px);
+        bottom: calc(var(--detail-panel-height) + (46dvh - min(46dvh, calc(100vw / var(--video-ratio-num, 0.5625)))) / 2 + 15px);
+    }
 }
 
 /* ============================================================
@@ -3196,6 +3314,9 @@ body.video-detail-open .auth-modal.active { z-index: 1400; }
     .videos-container { display: flex; flex-direction: column; }
 
     .video-sidebar { gap: 4px; }
+    .author-action,
+    .author-avatar { width: 44px; height: 44px; }
+    .author-action { margin-bottom: 18px; }
     .sidebar-icon { width: 38px; height: 38px; margin-bottom: 16px; }
     .sidebar-icon i { font-size: 18px; }
     .sidebar-icon span { top: calc(100% + 2px); font-size: 11px; }

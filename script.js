@@ -267,18 +267,26 @@ function createVideoElement(data) {
     const ajustarFaixaDoVideo = () => {
         if (!videoContainer.classList.contains('landscape-video-container')) {
             videoContainer.style.removeProperty('--media-offset-bottom');
+            videoContainer.style.removeProperty('--media-height');
             return;
         }
         const containerRect = videoContainer.getBoundingClientRect();
         const mediaRect = video.getBoundingClientRect();
         const offsetBottom = Math.max(0, containerRect.bottom - mediaRect.bottom);
         videoContainer.style.setProperty('--media-offset-bottom', `${offsetBottom}px`);
+        videoContainer.style.setProperty('--media-height', `${mediaRect.height}px`);
     };
 
     video.addEventListener('loadedmetadata', () => {
-        const ratio = video.videoWidth > 0 && video.videoHeight > 0
-            ? video.videoWidth / video.videoHeight
-            : 1;
+        const hasDimensions = video.videoWidth > 0 && video.videoHeight > 0;
+        const ratio = hasDimensions ? video.videoWidth / video.videoHeight : 1;
+        if (hasDimensions) {
+            // Proporção real do vídeo: o detalhe dimensiona a área por ela e
+            // o quadro horizontal do feed deixa de forçar 16/9.
+            videoContainer.style.setProperty('--video-ratio', `${video.videoWidth} / ${video.videoHeight}`);
+            videoContainer.style.setProperty('--video-ratio-num', String(ratio));
+            videoContainer.classList.add('has-video-ratio');
+        }
         const isLandscape = ratio >= 1.35;
         videoContainer.classList.toggle('landscape-video-container', isLandscape);
         videoContainer.classList.toggle('portrait-video-container', !isLandscape);
@@ -286,6 +294,7 @@ function createVideoElement(data) {
             requestAnimationFrame(ajustarFaixaDoVideo);
         } else {
             videoContainer.style.removeProperty('--media-offset-bottom');
+            videoContainer.style.removeProperty('--media-height');
         }
     });
     video.addEventListener('error', () => marcarVideoIndisponivel(video));
@@ -313,13 +322,20 @@ function createVideoElement(data) {
     user.textContent = data.user || '@vibe';
     user.dataset.userId = String(data.authorId || '');
     user.classList.toggle('profile-link', Boolean(data.authorId));
-    if (data.authorId && !data.isDemo) {
+    const isOwnVideo = Boolean(
+        data.authorId
+        && authenticatedUser?.id
+        && String(data.authorId) === String(authenticatedUser.id),
+    );
+    const followState = data.isFollowing ? 'following' : data.followRequested ? 'requested' : 'none';
+    if (data.authorId && !data.isDemo && !isOwnVideo) {
         const follow = document.createElement('button');
         follow.type = 'button';
         follow.className = 'video-follow';
         follow.dataset.userId = String(data.authorId);
-        follow.textContent = data.isFollowing ? 'Seguindo' : 'Seguir';
-        follow.setAttribute('aria-label', `${data.isFollowing ? 'Deixar de seguir' : 'Seguir'} ${data.user || 'usuário'}`);
+        follow.dataset.state = followState;
+        follow.dataset.username = data.user || 'usuário';
+        aplicarEstadoBotaoSeguir(follow, followState);
         videoUser.append(user, follow);
     } else {
         videoUser.appendChild(user);
@@ -359,6 +375,9 @@ function createVideoElement(data) {
     const favoritesCount = localSavedState === null
         ? Number(data.favorites) || 0
         : Math.max(0, (Number(data.favorites) || 0) + Number(isFavorite) - Number(Boolean(data.isFavorite)));
+    if (data.authorId && !data.isDemo && !isOwnVideo) {
+        sidebar.appendChild(criarAcaoAutor(data, followState));
+    }
     sidebar.append(
         createSidebarAction('like', 'ri-poker-hearts-fill', data.likes, 'Curtir vídeo', data.isLiked),
         createSidebarAction('comment', 'ri-chat-1-fill', data.comments, 'Abrir comentários'),
@@ -370,6 +389,99 @@ function createVideoElement(data) {
     videoContainer.append(video, progressBar, progressTime, videoInfo, playIcon, speedIndicator, sidebar);
     return videoContainer;
 }
+
+// Foto do autor acima do coração (modelo TikTok): clicar abre o perfil e
+// o "+" sobreposto segue sem sair do vídeo. Some quando já segue; conta
+// privada mostra ✓ enquanto a solicitação está pendente.
+function criarAcaoAutor(data, followState) {
+    const wrapper = document.createElement('div');
+    wrapper.className = 'author-action';
+
+    const avatarButton = document.createElement('button');
+    avatarButton.type = 'button';
+    avatarButton.className = 'author-avatar profile-link';
+    avatarButton.dataset.userId = String(data.authorId);
+    avatarButton.setAttribute('aria-label', `Abrir perfil de ${data.user || 'usuário'}`);
+    const avatar = document.createElement('img');
+    avatar.src = safeMediaUrl(data.author?.avatar_url) || 'img/vibe-mark.png';
+    avatar.alt = '';
+    avatar.addEventListener('error', () => {
+        if (!avatar.src.endsWith('img/vibe-mark.png')) avatar.src = 'img/vibe-mark.png';
+    });
+    avatarButton.appendChild(avatar);
+
+    const plus = document.createElement('button');
+    plus.type = 'button';
+    plus.className = 'author-follow-plus';
+    plus.dataset.userId = String(data.authorId);
+    plus.dataset.state = followState;
+    plus.dataset.username = data.user || 'usuário';
+    aplicarEstadoBotaoMais(plus, followState);
+
+    wrapper.append(avatarButton, plus);
+    return wrapper;
+}
+
+function aplicarEstadoBotaoSeguir(button, state) {
+    button.dataset.state = state;
+    button.textContent = state === 'following' ? 'Seguindo' : state === 'requested' ? 'Solicitado' : 'Seguir';
+    const username = button.dataset.username || 'usuário';
+    button.setAttribute('aria-label', state === 'following'
+        ? `Deixar de seguir ${username}`
+        : state === 'requested'
+            ? `Cancelar solicitação para seguir ${username}`
+            : `Seguir ${username}`);
+}
+
+function aplicarEstadoBotaoMais(button, state) {
+    button.dataset.state = state;
+    button.hidden = state === 'following';
+    button.replaceChildren(createIcon(state === 'requested' ? 'ri-check-line' : 'ri-add-line'));
+    const username = button.dataset.username || 'usuário';
+    button.setAttribute('aria-label', state === 'requested'
+        ? `Solicitação enviada para ${username}; tocar para cancelar`
+        : `Seguir ${username}`);
+}
+
+// Mantém botão da descrição, "+" da foto e os dados em memória em sincronia,
+// inclusive em outros vídeos do mesmo autor já renderizados.
+function sincronizarEstadoSeguir(userId, state) {
+    document.querySelectorAll(`.video-follow[data-user-id="${CSS.escape(String(userId))}"]`)
+        .forEach(button => aplicarEstadoBotaoSeguir(button, state));
+    document.querySelectorAll(`.author-follow-plus[data-user-id="${CSS.escape(String(userId))}"]`)
+        .forEach(button => aplicarEstadoBotaoMais(button, state));
+    feedVideos.forEach(item => {
+        if (String(item.authorId || '') === String(userId)) {
+            item.isFollowing = state === 'following';
+            item.followRequested = state === 'requested';
+        }
+    });
+}
+
+// A faixa do vídeo horizontal (degradê/barra/info) depende da altura real do
+// quadro; recalcula quando a janela muda ou os comentários abrem/fecham.
+function recalcularFaixasDosVideos() {
+    document.querySelectorAll('.video-container.landscape-video-container').forEach(card => {
+        const video = card.querySelector('video');
+        if (!video) return;
+        const containerRect = card.getBoundingClientRect();
+        const mediaRect = video.getBoundingClientRect();
+        card.style.setProperty('--media-offset-bottom', `${Math.max(0, containerRect.bottom - mediaRect.bottom)}px`);
+        card.style.setProperty('--media-height', `${mediaRect.height}px`);
+    });
+}
+
+let recalculoFaixaAgendado = false;
+function agendarRecalculoFaixas() {
+    if (recalculoFaixaAgendado) return;
+    recalculoFaixaAgendado = true;
+    requestAnimationFrame(() => {
+        recalculoFaixaAgendado = false;
+        recalcularFaixasDosVideos();
+    });
+}
+window.addEventListener('resize', agendarRecalculoFaixas);
+window.addEventListener('orientationchange', agendarRecalculoFaixas);
 
 function renderizarTextoComHashtags(element, text) {
     element.replaceChildren();
@@ -2375,7 +2487,7 @@ container.addEventListener('click', e => {
     const commentButton = e.target.closest('.sidebar-icon.comment');
     const shareButton = e.target.closest('.sidebar-icon.share');
     const moreButton = e.target.closest('.sidebar-icon.more');
-    const followButton = e.target.closest('.video-follow');
+    const followButton = e.target.closest('.video-follow, .author-follow-plus');
 
     if (followButton) {
         e.stopPropagation();
@@ -2430,7 +2542,7 @@ videoDetailContent.addEventListener('click', event => {
     const commentButton = event.target.closest('.sidebar-icon.comment');
     const shareButton = event.target.closest('.sidebar-icon.share');
     const moreButton = event.target.closest('.sidebar-icon.more');
-    const followButton = event.target.closest('.video-follow');
+    const followButton = event.target.closest('.video-follow, .author-follow-plus');
 
     if (followButton) void alternarSeguirNoFeed(followButton);
     else if (moreButton) {
@@ -3909,16 +4021,16 @@ async function alternarSeguirNoFeed(button) {
         solicitarAutenticacao('Entre para seguir este usuário.');
         return;
     }
-    const seguindo = ['Seguindo', 'Solicitado'].includes(button.textContent);
-    button.disabled = true;
+    const userId = button.dataset.userId;
+    const seguindo = ['following', 'requested'].includes(button.dataset.state);
+    const botoes = document.querySelectorAll(
+        `.video-follow[data-user-id="${CSS.escape(userId)}"], .author-follow-plus[data-user-id="${CSS.escape(userId)}"]`,
+    );
+    botoes.forEach(item => { item.disabled = true; });
     try {
-        const payload = await apiRequest(`/users/${button.dataset.userId}/follow`, { method: seguindo ? 'DELETE' : 'PUT' });
-        const novoEstado = Boolean(payload.data?.following);
-        button.textContent = novoEstado ? 'Seguindo' : payload.data?.requested ? 'Solicitado' : 'Seguir';
-        button.setAttribute('aria-label', `${novoEstado ? 'Deixar de seguir' : 'Seguir'} usuário`);
-        const video = button.closest('.video-container')?.querySelector('video');
-        const item = feedVideos.find(videoData => String(videoData.id) === String(video?.dataset.videoId));
-        if (item) item.isFollowing = novoEstado;
+        const payload = await apiRequest(`/users/${userId}/follow`, { method: seguindo ? 'DELETE' : 'PUT' });
+        const novoEstado = payload.data?.following ? 'following' : payload.data?.requested ? 'requested' : 'none';
+        sincronizarEstadoSeguir(userId, novoEstado);
     } catch (error) {
         if (error.status === 401) {
             limparSessao();
@@ -3927,7 +4039,7 @@ async function alternarSeguirNoFeed(button) {
             setFeedStatus(error.message || 'Não foi possível atualizar o seguimento.', { visible: true });
         }
     } finally {
-        button.disabled = false;
+        botoes.forEach(item => { item.disabled = false; });
     }
 }
 
@@ -5440,9 +5552,11 @@ async function abrirComentarios(video) {
     fecharSeletorEmoji();
     commentsModal.classList.add('active');
     document.getElementById('top').classList.add('comments-open');
+    agendarRecalculoFaixas();
     setTimeout(() => {
         commentsContent.style.transform = 'translateY(0)';
     }, 10);
+    setTimeout(recalcularFaixasDosVideos, 320);
 
     const isDemo = video.dataset.isDemo === 'true';
     const canComment = (isDemo ? Boolean(authenticatedUser) : video.dataset.allowComments === 'true') && Boolean(activeVideoId);
@@ -5490,7 +5604,11 @@ function fecharComentarios() {
     fecharSeletorEmoji();
     commentsContent.style.transform = 'translateY(100%)';
     document.getElementById('top').classList.remove('comments-open');
-    setTimeout(() => commentsModal.classList.remove('active'), 300);
+    agendarRecalculoFaixas();
+    setTimeout(() => {
+        commentsModal.classList.remove('active');
+        recalcularFaixasDosVideos();
+    }, 300);
 }
 
 function comentarioPertenceAoUsuario(comment) {

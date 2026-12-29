@@ -47,6 +47,7 @@ class VideoResource extends JsonResource
                 'username' => $this->user->username,
                 'avatar_url' => $this->user->avatar_url,
                 'is_following' => $this->followingStatus($request),
+                'follow_requested' => $this->followRequestedStatus($request),
             ],
             'created_at' => $this->created_at,
         ];
@@ -82,5 +83,24 @@ class VideoResource extends JsonResource
         }
 
         return $viewer->following()->whereKey($this->user->id)->exists();
+    }
+
+    private function followRequestedStatus(Request $request): bool
+    {
+        $viewer = $request->user('sanctum');
+        if (! $viewer || $viewer->id === $this->user->id) {
+            return false;
+        }
+
+        $requestedIds = $request->attributes->get('follow_requested_user_ids');
+        if (is_array($requestedIds)) {
+            return isset($requestedIds[$this->user->id]);
+        }
+
+        return \Illuminate\Support\Facades\DB::table('follow_requests')
+            ->where('requester_id', $viewer->id)
+            ->where('requested_id', $this->user->id)
+            ->where('status', 'pending')
+            ->exists();
     }
 }

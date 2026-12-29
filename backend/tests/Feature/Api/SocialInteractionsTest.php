@@ -199,6 +199,36 @@ class SocialInteractionsTest extends TestCase
         $this->assertDatabaseCount('notifications', 1);
     }
 
+    public function test_video_author_payload_reports_follow_requested_state(): void
+    {
+        $owner = User::factory()->create();
+        $viewer = User::factory()->create();
+        $this->createVideo($owner);
+        \Illuminate\Support\Facades\DB::table('follow_requests')->insert([
+            'requester_id' => $viewer->id,
+            'requested_id' => $owner->id,
+            'status' => 'pending',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->actingAs($viewer, 'sanctum')
+            ->getJson('/api/videos')
+            ->assertOk()
+            ->assertJsonPath('data.0.author.is_following', false)
+            ->assertJsonPath('data.0.author.follow_requested', true);
+
+        // Quem já segue não fica com solicitação pendente no payload.
+        $viewer->following()->attach($owner->id);
+        \Illuminate\Support\Facades\DB::table('follow_requests')
+            ->where('requester_id', $viewer->id)->delete();
+        $this->actingAs($viewer, 'sanctum')
+            ->getJson('/api/videos')
+            ->assertOk()
+            ->assertJsonPath('data.0.author.is_following', true)
+            ->assertJsonPath('data.0.author.follow_requested', false);
+    }
+
     public function test_followers_can_view_followers_only_videos_but_others_cannot(): void
     {
         $owner = User::factory()->create();

@@ -103,6 +103,17 @@ button:focus:not(:focus-visible) { outline: none; }
     background: linear-gradient(to top, rgba(0, 0, 0, .72), rgba(0, 0, 0, 0));
     pointer-events: none;
 }
+/* Vídeo horizontal: o degradê fica só sobre o quadro do vídeo (altura e
+   base reais via --media-height/--media-offset-bottom), sem virar faixa
+   cinza sobre a área vazia do card. */
+.video-container.landscape-video-container::before {
+    bottom: var(--media-offset-bottom, 0px);
+    height: calc(var(--media-height, 100%) * .42);
+}
+/* No detalhe as informações ficam no painel, não sobre o vídeo: sem degradê. */
+.video-detail-overlay .video-detail-card::before {
+    display: none;
+}
 .video-info,
 .play-icon { z-index: 2; }
 .video-info { text-shadow: 0 1px 4px rgba(0, 0, 0, .55); }
